@@ -35,7 +35,7 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
       - uses: ./.github/actions/github-host-keys
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --frozen
       - run: uv run ruff check .
@@ -132,7 +132,7 @@ jobs:
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
         uses: ./.github/actions/github-host-keys
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
         run: uv python install 3.12
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
