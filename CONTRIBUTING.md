@@ -107,7 +107,7 @@ We welcome code contributions for:
 Run these from the repository root. CI runs the same ones.
 
 ```bash
-uv sync                                     # setup; needs SSH access to oaf-kernel
+uv sync                                     # setup; fetches oaf-kernel over https
 uv run ruff check .                         # lint
 uv run ruff format --check .                # format check
 uv run mypy src                             # types
@@ -136,7 +136,7 @@ host port (gate (e) restarts it). They are not collected without `OAF_GATES=1`. 
 with `OAF_GATE_MUTATION=<name>` (`tests/gates/mutations.py`) must fail its gate.
 End-to-end tests need the whole compose stack (orchestrator, runner, API, Postgres, the diag-sink).
 Run locally: `docker compose up` from the glue repository (services `orchestrator`, `orchestrator-worker`).
-Build the image: `docker build --ssh default -t oaf-orchestrator .`
+Build the image: `docker build -t oaf-orchestrator .`
 
 ## Coding Standards
 
