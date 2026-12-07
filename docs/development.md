@@ -33,7 +33,7 @@ and applies lifecycle events as its own login, `oaf_orchestrator_consumers` (mig
 ## Commands
 
 ```bash
-uv sync                                     # setup; needs SSH access to the private oaf-kernel
+uv sync                                     # setup; fetches oaf-kernel over https
 uv run ruff check .                         # lint
 uv run ruff format --check .                # format check
 uv run mypy src                             # types
@@ -53,8 +53,8 @@ CI=true OAF_TEST_DATABASE_URL=postgresql://postgres:postgres@<host>:<port>/oaf \
 Without those two variables the database tests **skip**, and under `CI=true` they fail instead, so
 a run with no database cannot report green for work it did not measure.
 
-Build the image: `docker build --ssh default -t oaf-orchestrator .`. The private `oaf-kernel`
-dependency is fetched through the BuildKit SSH mount and no key is ever copied into a layer.
+Build the image: `docker build -t oaf-orchestrator .`. The `oaf-kernel`
+dependency is fetched over https; no SSH key or registry login is needed.
 
 ## What is not built yet
 
@@ -78,7 +78,7 @@ and names the task that brings it, rather than looking like an answer.
 
 ## Releases
 
-No tag has been cut. The image is pushed to the private GitHub container registry on every merge to `main` and on every tag, so a release can pin a digest for any merged commit; a version is pinned in the platform release manifest ([ADR 0021](https://openagenticframework.github.io/OpenAgenticFramework/architecture/adr/0021-release-manifest-and-cross-repo-ci.html)). Releases are cut by maintainers.
+No tag has been cut. The image is pushed to the GitHub container registry on every merge to `main` and on every tag, so a release can pin a digest for any merged commit; a version is pinned in the platform release manifest ([ADR 0021](https://openagenticframework.github.io/OpenAgenticFramework/architecture/adr/0021-release-manifest-and-cross-repo-ci.html)). Releases are cut by maintainers.
 
 ## Contributing
 
