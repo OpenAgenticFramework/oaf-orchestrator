@@ -61,5 +61,7 @@
 # for 0004c (answered_by_kind 'setting', OpenAgenticFramework#572).
 # Now the oaf-api main image at a9305d7 (image run 46138292220): oaf-api#631, the guard artefact
 # for 0004d (operation_ledger.change_risk, OpenAgenticFramework#597).
-image=ghcr.io/openagenticframework/oaf-api@sha256:d545984201337a52ac14968d963f818bf6ad5e397f62b75042c849aff5ca6aba
-commit=a9305d76f1970d532e52df9cf03d0ea8d1971180
+# Now the oaf-api main image at 2db49b5, built by the public repository: the earlier pins were
+# private builds that are no longer in the registry.
+image=ghcr.io/openagenticframework/oaf-api@sha256:6a37b9927f3cab93ea6f7bc25057295ee1ee74da7aed2c07367d4c2f8a14dc7d
+commit=2db49b57cac63ed4124a861bda1df29b15a47692
