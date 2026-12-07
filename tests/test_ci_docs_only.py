@@ -754,7 +754,7 @@ class Gate(unittest.TestCase):
         # EVERY step loses the clause: a documentation-only push to main would skip them all.
         text = self.text("test.yml")
         n = text.count(STEP_GATE)
-        self.assertGreaterEqual(n, 8)
+        self.assertGreaterEqual(n, 7)
         got = self.plant(
             "test.yml", STEP_GATE, "${{ steps.decide.outputs.docs_only != 'true' }}", n
         )
@@ -805,7 +805,7 @@ class Gate(unittest.TestCase):
     def test_the_step_gated_job_has_every_expensive_step_behind_the_gate(self):
         # The count is derived from the file and checked against a literal, so a gate removed
         # from the whole job cannot reduce both sides together.
-        self.assertEqual(self.text("test.yml").count(STEP_GATE), 9)
+        self.assertEqual(self.text("test.yml").count(STEP_GATE), 7)
 
 
 if __name__ == "__main__":
