@@ -1,0 +1,63 @@
+[project]
+name = "oaf-orchestrator"
+version = "0.0.1"
+description = "OpenAgenticFramework orchestrator: the durable run engine, run events and the run API (M9)"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "alembic>=1.13",
+    "fastapi>=0.162.0",
+    "httpx>=0.28",
+    "jsonschema>=4.26",
+    "oaf-kernel",
+    "psycopg[binary]>=3.3.6",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.16.2",
+    "sqlalchemy>=2.0",
+    "uvicorn>=0.54.0",
+]
+
+[project.scripts]
+oaf-orchestrator = "oaf_orchestrator.__main__:main"
+oaf-orchestrator-worker = "oaf_orchestrator.worker_main:main"
+oaf-orchestrator-consumers = "oaf_orchestrator.consumers:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/oaf_orchestrator"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# jsonschema ships no type information (pending/service.py, interpreter/human.py).
+module = ["jsonschema", "jsonschema.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.uv.sources]
+oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git", rev = "443947b0a5b45bcf7f276e1d4842c8cd3ebd93ef" }
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.2",
+    "ruff>=0.17.3",
+]

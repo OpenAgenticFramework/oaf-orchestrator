@@ -1,0 +1,125 @@
+name: Gates
+
+# The ADR 0013 and ADR 0015 gate suites (tests/gates): M9's permanent suite, which decides whether
+# the own-engine decision stands. Minutes of wall clock, worker processes killed on purpose and a
+# Postgres restarted mid-step, so they run alone: nightly and on demand, never on every push.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mutation:
+        description: "Plant one fault (tests/gates/mutations.py); the suite must then fail"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    name: gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      # A per-job known_hosts holding the pinned keys: the runner's home is left untouched.
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: the pinned oaf-api image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=$(sed -n 's/^image=//p' ci/oaf-api-image)
+          commit=$(sed -n 's/^commit=//p' ci/oaf-api-image)
+          if [ -z "$image" ] || [ -z "$commit" ]; then
+            echo "::error::ci/oaf-api-image names no image"; exit 1
+          fi
+          if ! docker image inspect "$image" > /dev/null 2>&1; then
+            echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            docker pull "$image"
+            docker logout ghcr.io
+          fi
+          built=$(docker image inspect "$image" \
+            --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          if [ "$built" != "$commit" ]; then
+            echo "the pinned image was built from '$built', not oaf-api $commit" >&2
+            exit 1
+          fi
+          echo "OAF_API_IMAGE=$image" >> "$GITHUB_ENV"
+      # Not a job service: gate (e) restarts this container mid-step, and its data stays on the
+      # runner's disk (no tmpfs), which a restart keeps and ADR 0015 gate 4 is measured on.
+      - name: the gate database
+        run: |
+          name="oaf-probe-gates-${{ github.run_id }}-${{ github.run_attempt }}"
+          # A fixed host port: Docker hands an ephemeral one out again on a restart, and the
+          # restart is part of the suite.
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          # Postgres 16 with pgvector 0.8.0, by digest, as oaf-api's CI pins it (the oaf-api
+          # bootstrap creates the ``vector`` extension from 71ba30b on).
+          docker run -d --name "$name" -e POSTGRES_PASSWORD=postgres -p "127.0.0.1:$port:5432" \
+            pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9 -c max_connections=400
+          for _ in $(seq 60); do
+            docker exec "$name" pg_isready -U postgres > /dev/null 2>&1 && break
+            sleep 1
+          done
+          echo "OAF_GATE_PG_CONTAINER=$name" >> "$GITHUB_ENV"
+          echo "OAF_GATE_PG_PORT=$port" >> "$GITHUB_ENV"
+      - name: bootstrap and migrate
+        run: |
+          scripts/db_setup.sh "$OAF_API_IMAGE" 127.0.0.1 "$OAF_GATE_PG_PORT" \
+            "${{ runner.temp }}/oaf-secrets"
+      - run: OAF_GATES=1 uv run pytest tests/gates --collect-only -q | tail -1
+      - name: the gate suites
+        env:
+          OAF_GATES: "1"
+          OAF_GATE_MUTATION: ${{ inputs.mutation }}
+          OAF_GATE_RESULTS: ${{ runner.temp }}/gate-results.txt
+          OAF_TEST_SECRETS_DIR: ${{ runner.temp }}/oaf-secrets
+        run: |
+          export OAF_TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$OAF_GATE_PG_PORT/oaf"
+          if [ -n "$OAF_GATE_MUTATION" ]; then
+            # A planted fault: the suite must fail -- exit 1, tests failed, not 2+ (interrupted, a
+            # usage error, nothing collected) -- and the gate that fault breaks must be among the
+            # failures, on its own assertion. Gate (f) plants its own, so it is left out.
+            uv run python -c 'import sys; from tests.gates.mutations import CATCHES; sys.exit(sys.argv[1] not in CATCHES)' "$OAF_GATE_MUTATION" \
+              || { echo "::error::$OAF_GATE_MUTATION is not a planted fault"; exit 1; }
+            junit="$RUNNER_TEMP/gates-junit.xml"
+            rc=0
+            uv run pytest tests/gates -v -rf --junitxml="$junit" \
+              -k "not gate_f and not negative_control" || rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "::error::pytest exited $rc with $OAF_GATE_MUTATION planted; 1 (tests failed) is required"
+              exit 1
+            fi
+            uv run python -c 'import sys; from tests.gates.mutations import caught; sys.exit(not caught(sys.argv[1], sys.argv[2]))' "$junit" "$OAF_GATE_MUTATION" \
+              || { echo "::error::$OAF_GATE_MUTATION did not fail its gate on a GATE VIOLATION"; exit 1; }
+            echo "$OAF_GATE_MUTATION planted: its gate failed on its invariant, as it must"
+          else
+            uv run pytest tests/gates -v -rs
+          fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-results-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate-results.txt
+          if-no-files-found: warn
+      - if: always()
+        run: |
+          docker rm -f "$OAF_GATE_PG_CONTAINER" > /dev/null 2>&1 || true
+          chmod -R u+w "${{ runner.temp }}/oaf-secrets" 2> /dev/null || true
+          rm -rf "${{ runner.temp }}/oaf-secrets" "${{ runner.temp }}/gate-results.txt"

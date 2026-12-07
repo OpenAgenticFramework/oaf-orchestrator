@@ -1,0 +1,69 @@
+# ADR 0013 and ADR 0015 gate suites: oaf-orchestrator suite code at 4eef1ec, run on the runner host 2026-11-17
+# database: postgres:16 container on the host's NVMe (no tmpfs), bootstrapped by oaf-api image 1aba8dd via scripts/db_setup.sh
+# command: OAF_GATES=1 OAF_GATE_RESULTS=... uv run pytest tests/gates -v -rs
+## environment
+host: the runner host, 16 CPUs; load at start: 7.72 11.58 12.13
+clean rc=0
+fault no_heartbeat rc=1
+fault deadlines_off rc=1
+fault blind_retry rc=1
+fault notify_in_state_tx rc=1
+fault drop_fencing rc=1
+load at end: 5.56 5.78 8.44
+## collect
+13 tests collected in 0.04s
+## pytest
+tests/gates/test_adr0013.py::test_gate_a_racing_workers PASSED           [  7%]
+tests/gates/test_adr0013.py::test_gate_b_lease_heartbeat_slow_step_not_rerun PASSED [ 15%]
+tests/gates/test_adr0013.py::test_gate_c_fencing_reaches_box_and_ledger PASSED [ 23%]
+tests/gates/test_adr0013.py::test_gate_d_timers_wake_once_after_downtime PASSED [ 30%]
+tests/gates/test_adr0013.py::test_gate_e_chaos_every_transition PASSED   [ 38%]
+tests/gates/test_adr0013.py::test_gate_e_postgres_restart_mid_step PASSED [ 46%]
+tests/gates/test_adr0013.py::test_gate_f_mutation_controls_fail_the_suite PASSED [ 53%]
+tests/gates/test_adr0013.py::test_negative_control_stub_engine_fails PASSED [ 61%]
+tests/gates/test_adr0013.py::test_gate_g_outcome_unknown_per_tool_class PASSED [ 69%]
+tests/gates/test_adr0013.py::test_e6_a_call_that_succeeded_then_timed_out_is_not_repeated PASSED [ 76%]
+tests/gates/test_adr0015.py::test_gate_1_listener_loss_quiet_host SKIPPED [ 84%]
+tests/gates/test_adr0015.py::test_gate_3_failover_epoch SKIPPED (def...) [ 92%]
+tests/gates/test_adr0015.py::test_gate_4_few_writers_200_per_second PASSED [100%]
+================== 11 passed, 2 skipped in 462.79s (0:07:42) ===================
+SKIPPED [1] tests/gates/test_adr0015.py:46: owed: ADR 0015 gate 1 measures the coalescer, the LISTEN connection and the hubs, and none is on main (remainder of oaf-orchestrator#1); not run, not green
+SKIPPED [1] tests/gates/test_adr0015.py:55: deferred: ADR 0015 gate 3 waits for an install with a promotable replica
+## per-gate lines (clean run; control_* lines are gate (f) sub-runs)
+2026-11-17T23:47:37Z gate_a_racing_workers mutation=none PASS violations=0 runs=500 repetitions=5 workers=2
+2026-11-17T23:49:08Z gate_b_lease_heartbeat mutation=none PASS violations=0 step_s=90 lease_s=30 attempt=1
+2026-11-17T23:49:09Z gate_c_fencing mutation=none PASS violations=0 replays=5
+2026-11-17T23:49:48Z gate_d_timers mutation=none PASS violations=0 runs=15 downtime_s=35 boxes_restarted_past_limit=5
+2026-11-17T23:50:27Z gate_e_chaos_every_transition mutation=none PASS violations=0 runs=50 points=5 repetitions=10 worker_deaths=50
+2026-11-17T23:51:08Z gate_e_postgres_restart_mid_step mutation=none PASS violations=0 runs=4 worker_deaths=6 attempts=2,2,2,2
+2026-11-17T23:51:41Z gate_e_chaos_every_transition mutation=none PASS violations=0 runs=1 points=1 repetitions=1 worker_deaths=1
+2026-11-17T23:52:14Z gate_e_chaos_every_transition mutation=advance_before_box FAIL violations=1 runs=1 points=1 repetitions=1 worker_deaths=1
+2026-11-17T23:52:14Z test_gate_e_chaos_every_transition mutation=advance_before_box FAILED reason='GATE VIOLATION: gate_e_chaos_every_transition: 1 violation(s): in_step: run_01a1ebec6dc27ebeb109154f01048f2e effect calls {}, expected {1: 1}'
+2026-11-17T23:52:15Z control_advance_before_box mutation=none CAUGHT test=test_gate_e_chaos_every_transition rc=1
+2026-11-17T23:52:16Z gate_c_fencing mutation=none PASS violations=0 replays=5
+2026-11-17T23:52:17Z gate_c_fencing mutation=drop_fencing FAIL violations=5 replays=5
+2026-11-17T23:52:17Z test_gate_c_fencing_reaches_box_and_ledger mutation=drop_fencing FAILED reason='GATE VIOLATION: gate_c_fencing: 5 violation(s): complete_operation replay refused as run_operation.already_completed, not stale_fencing; begin_operation replay from generation 1 was accepted; append_events replay from generation 1 was accepted; report_box_state replay from generation 1 was accepted;'
+2026-11-17T23:52:17Z control_drop_fencing mutation=none CAUGHT test=test_gate_c_fencing_reaches_box_and_ledger rc=1
+2026-11-17T23:52:21Z gate_a_racing_workers mutation=none PASS violations=0 runs=10 repetitions=1 workers=2
+2026-11-17T23:52:24Z gate_a_racing_workers mutation=max_attempts_plus_one FAIL violations=2 runs=10 repetitions=1 workers=2
+2026-11-17T23:52:25Z test_gate_a_racing_workers mutation=max_attempts_plus_one FAILED reason='GATE VIOLATION: gate_a_racing_workers: 2 violation(s): rep 0: run_01a1ebed096b7e6587715b0c4e102ed6 executions {0: 1, 1: 3}, schedule allows {0: 1, 1: 2}; rep 0: run_01a1ebed09ca79aa95e7a74e6aefc5a9 executions {0: 1, 1: 3}, schedule allows {0: 1, 1: 2}'
+2026-11-17T23:52:25Z control_max_attempts_plus_one mutation=none CAUGHT test=test_gate_a_racing_workers rc=1
+2026-11-17T23:52:58Z gate_e_chaos_every_transition mutation=none PASS violations=0 runs=1 points=1 repetitions=1 worker_deaths=1
+2026-11-17T23:53:31Z gate_e_chaos_every_transition mutation=stub_engine FAIL violations=1 runs=1 points=1 repetitions=1 worker_deaths=1
+2026-11-17T23:53:31Z test_gate_e_chaos_every_transition mutation=stub_engine FAILED reason='GATE VIOLATION: gate_e_chaos_every_transition: 1 violation(s): after_effect: run_01a1ebed99e27d46bee4c48249627f9c executions {0: 2, 1: 2, 2: 1, 3: 1}, schedule allows {0: 1, 1: 2, 2: 1, 3: 1}'
+2026-11-17T23:53:31Z control_stub_engine mutation=none CAUGHT test=test_gate_e_chaos_every_transition rc=1
+2026-11-17T23:53:32Z gate_g_ledger mutation=none PASS violations=0 cases=6
+2026-11-17T23:53:34Z e6_succeeded_then_timed_out mutation=none PASS violations=0 runs=3
+2026-11-17T23:53:34Z gate_1_listener_loss mutation=none NOT-RUN owed=coalescer+LISTEN+hubs (oaf-orchestrator#1)
+2026-11-17T23:53:34Z gate_3_failover_epoch mutation=none DEFERRED 
+2026-11-17T23:54:16Z gate_4_few_writers mutation=none PASS detail=2w/1r batch=1 rate=167.5/s p95=21.5ms acked=2000 stored=2000 contiguous=True notifies=0 | 2w/1r batch=4 rate=200.4/s p95=24.6ms acked=2000 stored=2000 contiguous=True notifies=0 | 4w/2r batch=1 rate=194.7/s p95=33.7ms acked=2000 stored=2000 contiguous=True notifies=0
+## planted faults, one per gate (OAF_GATE_QUICK=1; each must FAIL)
+2026-11-17T23:55:50Z gate_b_lease_heartbeat mutation=no_heartbeat FAIL violations=3 step_s=45 lease_s=30 attempt=3
+2026-11-17T23:55:50Z test_gate_b_lease_heartbeat_slow_step_not_rerun mutation=no_heartbeat FAILED reason="GATE VIOLATION: gate_b_lease_heartbeat: 3 violation(s): slow step: run_01a1ebeeca1f720aa20828b9eecda8d6 ended ('failed', 'box_lost'), expected succeeded; reclaimed: attempt 3, generation 3; 3 run.box.lost event(s)"
+2026-11-17T23:57:58Z test_gate_d_timers_wake_once_after_downtime mutation=deadlines_off FAILED reason="GATE VIOLATION: runs not terminal after 90 s: {'waiting': 2}"
+2026-11-17T23:58:00Z gate_g_ledger mutation=blind_retry FAIL violations=8 cases=6
+2026-11-17T23:58:00Z test_gate_g_outcome_unknown_per_tool_class mutation=blind_retry FAILED reason='GATE VIOLATION: gate_g_ledger: 8 violation(s): diag.effect.keyed happened: answered proceed, not reconcile; diag.effect.keyed never happened: answered proceed, not reconcile; diag.effect.keyed never happened: (0,) effect record(s); diag.effect.reconcile happened: answered proceed, not reconcile; dia'
+2026-11-17T23:58:46Z gate_4_few_writers mutation=notify_in_state_tx FAIL detail=2w/1r batch=1 rate=135.6/s p95=34.8ms acked=2000 stored=2000 contiguous=True notifies=2000 | 2w/1r batch=4 rate=200.4/s p95=26.0ms acked=2000 stored=2000 contiguous=True notifies=500 | 4w/2r batch=1 rate=194.4/s p95=37.3ms acked=2000 stored=2000 contiguous=True notifies=2000
+2026-11-17T23:58:46Z test_gate_4_few_writers_200_per_second mutation=notify_in_state_tx FAILED reason='GATE VIOLATION: gate 4: 2w/1r: 2000 NOTIFY in state txns; 2w/1r: 500 NOTIFY in state txns; 4w/2r: 2000 NOTIFY in state txns [2w/1r batch=1 rate=135.6/s p95=34.8ms acked=2000 stored=2000 contiguous=True notifies=2000 | 2w/1r batch=4 rate=200.4/s p95=26.0ms acked=2000 stored=2000 contiguous=True notif'
+2026-11-17T23:58:48Z gate_c_fencing mutation=drop_fencing FAIL violations=5 replays=5
+2026-11-17T23:58:48Z test_gate_c_fencing_reaches_box_and_ledger mutation=drop_fencing FAILED reason='GATE VIOLATION: gate_c_fencing: 5 violation(s): complete_operation replay refused as run_operation.already_completed, not stale_fencing; begin_operation replay from generation 1 was accepted; append_events replay from generation 1 was accepted; report_box_state replay from generation 1 was accepted;'

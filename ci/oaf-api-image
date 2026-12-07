@@ -1,0 +1,65 @@
+# The oaf-api image the database tests bootstrap from (scripts/db_setup.sh), by digest, and the
+# oaf-api commit it was built from (the image's org.opencontainers.image.revision label; CI checks
+# the two agree).
+#
+# oaf-api owns the guard for schema m09_orchestrator and ships none of its SQL: it pins every
+# table, policy and definer here by digest, read from db/guard/external/m09_orchestrator.json,
+# which is generated from this repository. The image must be at or after oaf-api#299 (3ac102a):
+# #294 is the first whose artefact describes these migrations, #295 the first whose bootstrap
+# creates m09_orchestrator_run_events_reader at phase 1 and pins the definer owner BYPASSRLS, and
+# #296 the first that gives oaf_owner ADMIN OPTION on that owner, which 0002's hand-over needs, and
+# #297 the first whose artefact describes A20 in plpgsql, and #299 the first whose A13 mints for a
+# claim made with no credential in scope, taking the tenant from the run scope. Slice S33's 0003
+# (run_threads, run_idempotency) needs oaf-api#327, first in oaf-api#328 (3516aee, v0.6.0), whose
+# artefact is generated from this repository's S33 head.
+#
+# The renewal wiring (oaf-orchestrator#1 part 2, migration 0003b) needs oaf-api#376: M01's phase 2
+# landing, whose A13 mints to the expiry it is given and revokes the run's earlier credentials and
+# broker tokens, and whose oaf.renew_run_credential A74 calls. v0.8.0 (e21faae) is the first tag
+# that contains it. Its m09_orchestrator artefact still ends at 0003, so its guard refuses 0003b:
+# the paired oaf-api change (oaf-api#383) re-pins A12 and A74 at 0003b, and v0.8.1 (359d958) is
+# the first tag built from it.
+#
+# v0.8.2 (795a4b9) adds oaf-api#386, the pins for 0003c (A85, A30 and the purge) and M2's grants
+# to A85's owner.
+#
+# v0.8.3 (678676f) adds oaf-api#392, the pins for 0003d (pending actions).
+#
+# oaf-api#396 (240de4c) adds the pins for 0003e (operation_ledger, waits, A15 and the purge,
+# oaf-orchestrator#2). oaf-api publishes an image on every push to main since oaf-api#397, so this is
+# no longer a tagged release: it is the **main image** built from 240de4c (oaf-api Actions image run
+# 43904577665), named in full by digest: a bare `sha256:` value is read by `docker image inspect`
+# and `docker pull` as a local image ID, so it resolves only on a runner that already holds that
+# image.
+# Now the oaf-api main image at a9f008d (image run 43969566926, published on the push to main; a
+# main image, not a tag): it carries oaf-api#406 (the maintenance logins) and #407 (their pins).
+# Now the oaf-api main image at 3a860cc (image run 44031532357): it carries oaf-api#410, the pins
+# for the file_link wall clause.
+# Now the oaf-api main image at 1aba8dd (image run 44182326447): oaf-api#419, the pins for 0003h (triggered starts).
+# Now the oaf-api main image at 01b80e8 (image run 44198266070): oaf-api#434, the pins for 0003i (M9 run-event reader).
+# Now the oaf-api main image at bdcc412 (image run 44209994881): oaf-api#441, the pins for 0003j (reaper on the worker).
+# Now the oaf-api main image at 06f71f9 (image run 44222456461): oaf-api#443, the pins for 0003k (created_by_user) and A170.
+# Now the oaf-api main image at 40383d6 (image run 44230948031): oaf-api#444, the pins for 0003l (run settings and caps).
+# Now the oaf-api main image at 10c6ad5 (image run 44234755801): oaf-api#445, the pins for 0003m (the run cap at the claim, retain_until at the run end).
+# Now the oaf-api main image at 66f0870 (image run 44237082786): oaf-api#446, A12's digest after the 0003m recheck fix.
+# Now the oaf-api main image at 22f9fd1 (image run 44400369522): oaf-api#462 guard pins for 0003n
+# Now the oaf-api main image at 725d255 (image run 44426699671): oaf-api#467 guard pins for 0003o
+# Now the oaf-api main image at f4b8457 (image run 44486058900): oaf-api#489 guard artefact for 0003p
+# Now the oaf-api main image at f70a842 (image run 44512259277): steps table guard (oaf-api#493)
+# Now the oaf-api main image at 8473765 (image run 44601359929): oaf-api#506 guard pins for 0003s-0003v
+# Now the oaf-api main image at 18572bd (image run 44621566308): oaf-api#508 guard pins for 0003w and the A15 re-pin
+# Now the oaf-api main image at 29bb144 (image run 44646640488): oaf-api#516 guard pins for 0003x
+# Now the oaf-api main image at f738713 (image run 44649203730): oaf-api#519 guard pin for 0003y
+# Now the oaf-api main image at ba9c1c9 (image run 44706296742): oaf-api#536 guard pin for 0003z
+# Now the oaf-api main image at 5e81fd9 (image run 45289619804): oaf-api#577, the guard
+# artefact for 0004a (operation_ledger.proposed_call). Without it the guard cannot place
+# this repository's live head and reports every m09 object as present before its migration
+# ran -- 38 findings from one cause, measured on this branch before the re-pin.
+# Now the oaf-api main image at d559019 (image run 45918313952): oaf-api#608, the guard pins for
+# 0004b (oaf_worker may execute A30, oaf-orchestrator#147).
+# Now the oaf-api main image at e703529 (image run 46072996859): oaf-api#620, the guard artefact
+# for 0004c (answered_by_kind 'setting', OpenAgenticFramework#572).
+# Now the oaf-api main image at a9305d7 (image run 46138292220): oaf-api#631, the guard artefact
+# for 0004d (operation_ledger.change_risk, OpenAgenticFramework#597).
+image=ghcr.io/openagenticframework/oaf-api@sha256:d545984201337a52ac14968d963f818bf6ad5e397f62b75042c849aff5ca6aba
+commit=a9305d76f1970d532e52df9cf03d0ea8d1971180

@@ -1,0 +1,356 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""Agent and quick-agent nodes (M09 section 9; Task 3b): one awaited child run per item."""
+
+from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, ParentLink
+
+from tests.interpreter.parking import settle, start, with_fields
+from tests.interpreter.support import edge, graph, node, run_scope
+
+AGENT = "agt_" + "a" * 32
+RUN = run_scope().id
+
+
+def _agent_graph(slug: str = "agent.published", **settings):
+    g = graph(
+        [node("t", "trigger.manual"), node("a", slug, **settings), node("after", "data.set")],
+        [edge("t", "a", task="item.text"), edge("a", "after")],
+    )
+    return with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+
+
+def test_agent_node_once_per_item_starts_one_child_per_item():
+    interp, m9, _ = start(_agent_graph(), [{"text": "one"}, {"text": "two"}])
+    assert interp.frontier.outcome is None  # parked: waiting for both children
+    assert [r.input for r in m9.requests] == [{"message": "one"}, {"message": "two"}]
+    for request in m9.requests:
+        assert request.definition == DefinitionRef(kind="agent", id=AGENT, version=3)
+        assert request.parent == ParentLink(run_id=RUN, awaited=True, node_id="a")
+    assert len({r.idempotency_key for r in m9.requests}) == 2
+    # Holding no box while waiting.
+    assert interp.frontier.box_queue == [] and interp.frontier.assigned is None
+
+
+def test_agent_node_output_item_shape():
+    interp, m9, box = start(_agent_graph(), [{"text": "one"}])
+    interp.child_ended(
+        "run_child_1", "succeeded", {"answer": "42", "data": {"n": 1}, "file_ids": ["fil_1"]}
+    )
+    settle(interp, m9, box)
+    assert interp.frontier.outcome is not None and interp.frontier.outcome.status == "succeeded"
+    [item] = interp.frontier.outputs["a"]
+    assert item == {
+        "answer": "42",
+        "data": {"n": 1},
+        "files": [{"file_id": "fil_1"}],
+        "run": "run_child_1",
+    }
+    assert set(item) == {"answer", "data", "files", "run"}
+
+
+def test_child_failure_resolves_agent_node_as_failed_item():
+    interp, m9, box = start(_agent_graph(on_error="continue"), [{"text": "ok"}, {"text": "bad"}])
+    interp.child_ended("run_child_1", "succeeded", {"answer": "fine"})
+    assert interp.frontier.outcome is None  # still waiting for the second child
+    interp.child_ended("run_child_2", "failed", None)
+    settle(interp, m9, box)
+    out = interp.frontier.outputs["a"]
+    assert out[0]["answer"] == "fine"
+    assert out[1]["error"]["code"] == "run.child_failed" and out[1]["error"]["item_index"] == 1
+
+    stopping, m9, box = start(_agent_graph(), [{"text": "bad"}])
+    stopping.child_ended("run_child_1", "failed", None)
+    settle(stopping, m9, box)
+    assert stopping.frontier.outcome is not None
+    assert stopping.frontier.outcome.status == "failed"
+    assert stopping.frontier.outcome.reason == "run.child_failed"
+
+
+def test_quick_agent_run_names_workflow_version_and_node():
+    g = _agent_graph("agent.quick")
+    _, m9, _ = start(g, [{"text": "hi"}])
+    [request] = m9.requests
+    assert request.definition == DefinitionRef(
+        kind="quick_agent", id=g.workflow_id, version=g.version, node_id="a"
+    )
+    snapshot = with_fields(g, **{"version": None, "test_snapshot_id": "wts_" + "b" * 32})
+    _, m9, _ = start(snapshot, [{"text": "hi"}])
+    [request] = m9.requests
+    assert request.definition.test_snapshot_id == snapshot.test_snapshot_id
+    assert request.definition.node_id == "a" and request.test is True
+
+
+def test_thread_key_is_rendered_per_item_and_empty_means_no_memory():
+    g = _agent_graph(thread_key="{{ item.task }}")
+    _, m9, _ = start(g, [{"text": "cust-7"}])
+    assert m9.requests[0].thread_key == "cust-7"
+    _, m9, _ = start(_agent_graph(thread_key=""), [{"text": "x"}])
+    assert m9.requests[0].thread_key is None
+
+
+def test_a_resumed_frontier_asks_for_the_same_children():
+    from oaf_orchestrator.interpreter.frontier import Frontier
+
+    interp, m9, _ = start(_agent_graph(), [{"text": "one"}])
+    keys = [c.key for p in interp.frontier.parked for c in p.children]
+    copy = Frontier.model_validate(interp.frontier.model_dump(mode="json"))
+    assert [c.key for p in copy.parked for c in p.children] == keys
+    assert copy.parked[0].children[0].run_id == "run_child_1"
+
+
+def test_an_unpinned_agent_node_fails_the_run():
+    g = graph([node("t", "trigger.manual"), node("a", "agent.published")], [edge("t", "a")])
+    interp, m9, _ = start(g, [{"task": "x"}])
+    assert m9.requests == []
+    assert (
+        interp.frontier.outcome is not None and interp.frontier.outcome.reason == "agent_not_pinned"
+    )
+
+
+def test_on_error_stop_fails_before_any_child_when_an_item_fails_its_settings():
+    """oaf-orchestrator#105: under ``stop``, one item whose settings do not resolve fails the step
+    before a child starts for any other item, as a loop and a box step do. Under ``continue`` the
+    other items still start their children and the failed one becomes an error item."""
+    items = [{"text": {"k": "cust-7"}}, {"text": "no key here"}]
+    interp, m9, _ = start(_agent_graph(thread_key="{{ item.task.k }}"), items)
+    assert m9.requests == []  # no child started, not even for the item that resolved
+    assert interp.frontier.outcome is not None
+    assert interp.frontier.outcome.status == "failed"
+    assert interp.frontier.effects == [] and interp.frontier.parked == []
+
+    going, m9, box = start(_agent_graph(thread_key="{{ item.task.k }}", on_error="continue"), items)
+    assert [r.thread_key for r in m9.requests] == ["cust-7"]
+    going.child_ended("run_child_1", "succeeded", {"answer": "fine"})
+    settle(going, m9, box)
+    out = going.frontier.outputs["a"]
+    assert out[0]["answer"] == "fine" and out[1]["error"]["item_index"] == 1
+
+
+def test_on_error_stop_fails_before_any_child_when_an_item_fails_its_edge_mapping():
+    """oaf-orchestrator#105: the same for an item whose incoming edge mapping failed."""
+    g = graph(
+        [node("t", "trigger.manual"), node("a", "agent.published"), node("after", "data.set")],
+        [edge("t", "a", task="item.text", fields="item.f.g"), edge("a", "after")],
+    )
+    g = with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+    interp, m9, _ = start(g, [{"text": "one", "f": {"g": {"x": 1}}}, {"text": "two"}])
+    assert m9.requests == []
+    assert interp.frontier.outcome is not None
+    assert interp.frontier.outcome.status == "failed"
+
+
+def _webhook_graph(mapping: dict[str, str] | None, on_error: str = "stop"):
+    """OpenAgenticFramework#534's workflow: a webhook item ``{body: {question}}`` into an agent."""
+    g = graph(
+        [
+            node("hook", "trigger.manual"),
+            node("ask_support", "agent.published", on_error=on_error),
+            node("after", "data.set"),
+        ],
+        [edge("hook", "ask_support", **(mapping or {})), edge("ask_support", "after")],
+    )
+    return with_fields(g, **{"agent_pins": {"ask_support": {"agent_id": AGENT, "version": 3}}})
+
+
+QUESTION = {"body": {"question": "What are your support hours?"}}
+
+
+def test_a_mapping_without_task_fails_the_step_naming_it_and_starts_no_child():
+    """#534: the mapping ``{question: item.body.question}`` gave the child ``{"message": ""}``,
+    which could only end ``engine.gave_up``. Now no child starts and the step says why."""
+    interp, m9, _ = start(_webhook_graph({"question": "item.body.question"}), [QUESTION])
+    assert m9.requests == []
+    outcome = interp.frontier.outcome
+    assert outcome is not None and outcome.status == "failed"
+    assert outcome.reason == "step.agent_message_missing"
+    assert outcome.failed_node == "ask_support"
+    failed = [p for kind, p in interp.events if kind == "run.step.failed"]
+    error = failed[-1]["error"]
+    assert error["code"] == "step.agent_message_missing"
+    assert '"ask_support"' in error["message"] and '"task"' in error["message"]
+    assert "has no task field" in error["message"]
+    assert "support hours" not in error["message"]  # no item data in the step error
+
+
+def test_an_unmapped_edge_and_a_blank_task_fail_the_same_way():
+    for mapping, item in (
+        (None, QUESTION),  # the whole webhook item: no ``task`` field at all
+        ({"task": "item.body.question"}, {"body": {"question": "   "}}),
+    ):
+        interp, m9, _ = start(_webhook_graph(mapping), [item])
+        assert m9.requests == []
+        assert interp.frontier.outcome is not None
+        assert interp.frontier.outcome.reason == "step.agent_message_missing"
+
+
+def test_task_from_the_webhook_body_reaches_the_child_as_its_message():
+    _, m9, _ = start(_webhook_graph({"task": "item.body.question"}), [QUESTION])
+    assert [r.input for r in m9.requests] == [{"message": "What are your support hours?"}]
+
+
+def test_under_continue_only_the_item_without_a_message_fails():
+    items = [{"body": {"question": "hours?"}}, {"body": {"question": ""}}]
+    interp, m9, box = start(_webhook_graph({"task": "item.body.question"}, "continue"), items)
+    assert [r.input for r in m9.requests] == [{"message": "hours?"}]
+    interp.child_ended("run_child_1", "succeeded", {"answer": "9 to 5"})
+    settle(interp, m9, box)
+    out = interp.frontier.outputs["ask_support"]
+    assert out[0]["answer"] == "9 to 5"
+    assert out[1]["error"]["code"] == "step.agent_message_missing"
+    assert out[1]["error"]["item_index"] == 1
+
+
+def test_an_error_item_names_its_input_index_after_an_earlier_mapping_failure():
+    """Review of #534: item 1 fails its edge mapping, so ``activation.items`` is shorter, and the
+    blank-task item at position 1 is input item 2. Its error item must say 2, not 1."""
+    g = graph(
+        [
+            node("t", "trigger.manual"),
+            node("a", "agent.published", on_error="continue"),
+            node("after", "data.set"),
+        ],
+        [edge("t", "a", task="item.text", fields="item.f.g"), edge("a", "after")],
+    )
+    g = with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+    items = [{"text": "a", "f": {"g": 1}}, {"text": "b"}, {"text": " ", "f": {"g": 1}}]
+    interp, m9, box = start(g, items)
+    assert [r.input["message"] for r in m9.requests] == ["a"]
+    interp.child_ended("run_child_1", "succeeded", {"answer": "x"})
+    settle(interp, m9, box)
+    errors = {
+        o["error"]["item_index"]: o["error"]["code"]
+        for o in interp.frontier.outputs["a"]
+        if "error" in o
+    }
+    assert errors[2] == "step.agent_message_missing"
+    assert sorted(errors) == [1, 2]
+
+
+# OpenAgenticFramework#645: a published agent's item may carry structured ``input``.
+
+
+def _input_graph(mapping: dict[str, str], slug: str = "agent.published", on_error: str = "stop"):
+    g = graph(
+        [
+            node("t", "trigger.manual"),
+            node("a", slug, on_error=on_error),
+            node("after", "data.set"),
+        ],
+        [edge("t", "a", **mapping), edge("a", "after")],
+    )
+    return with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+
+
+ARTICLE = {"title": "Rust 2", "summary": "s", "source": "Hacker News"}
+
+
+def test_a_mapped_input_object_is_the_childs_input_and_needs_no_task():
+    mapping = {"input": '{"title": item.title, "source": item.source}'}
+    interp, m9, _ = start(_input_graph(mapping), [ARTICLE])
+    assert interp.frontier.outcome is None  # parked on the child, not failed for a missing task
+    assert [r.input for r in m9.requests] == [{"title": "Rust 2", "source": "Hacker News"}]
+
+
+def test_input_wins_over_task_and_is_sent_without_a_message():
+    mapping = {"task": "item.title", "input": '{"title": item.title}'}
+    _, m9, _ = start(_input_graph(mapping), [ARTICLE])
+    assert [r.input for r in m9.requests] == [{"title": "Rust 2"}]
+
+
+def test_an_input_that_is_not_an_object_fails_the_step_naming_input():
+    interp, m9, _ = start(_input_graph({"input": "item.title"}), [ARTICLE])
+    assert m9.requests == []
+    outcome = interp.frontier.outcome
+    assert outcome is not None and outcome.reason == "step.agent_input_invalid"
+    error = [p for kind, p in interp.events if kind == "run.step.failed"][-1]["error"]
+    assert '"input"' in error["message"] and "Rust 2" not in error["message"]
+
+
+def test_a_quick_agent_ignores_input_and_still_needs_its_task():
+    interp, m9, _ = start(
+        _input_graph({"input": '{"title": item.title}'}, "agent.quick"), [ARTICLE]
+    )
+    assert m9.requests == []
+    assert interp.frontier.outcome is not None
+    assert interp.frontier.outcome.reason == "step.agent_message_missing"
+
+
+def test_a_refusal_with_a_message_is_the_step_error_text():
+    interp, m9, box = start(_input_graph({"input": "{}"}, on_error="continue"), [ARTICLE])
+    [call] = [c for p in interp.frontier.parked for c in p.children]
+    # The fake started it; plant the refusal M9 gives for a missing required field instead.
+    call.run_id = None
+    interp.children_refused(
+        {call.key: "request.validation"}, {call.key: 'the agent step "a" is missing title'}
+    )
+    settle(interp, m9, box)
+    [item] = interp.frontier.outputs["a"]
+    assert item["error"]["code"] == "request.validation"
+    assert item["error"]["message"] == 'the agent step "a" is missing title'
+
+
+def test_an_input_refusal_names_missing_fields_at_any_depth_and_no_values():
+    from oaf_kernel.errors import ApiError
+
+    from oaf_orchestrator.workflow_children import input_refusal_message
+
+    error = ApiError(
+        "request.validation",
+        status=400,
+        details={
+            "field": "input",
+            "errors": [
+                {"path": "", "reason": "'title' is a required property"},
+                {"path": "/author", "reason": "'name' is a required property"},
+                {"path": "/count", "reason": "'s3cr3t' is not of type 'integer'"},
+            ],
+        },
+    )
+    message = input_refusal_message("classify", error)
+    assert message is not None
+    assert "title, author.name" in message and "at count" in message and '"classify"' in message
+    assert "s3cr3t" not in message
+    assert input_refusal_message("classify", ApiError("auth.forbidden", status=403)) is None
+
+
+def test_a_null_input_fails_as_not_an_object():
+    interp, m9, _ = start(_input_graph({"task": "item.title", "input": "null"}), [ARTICLE])
+    assert m9.requests == []
+    assert interp.frontier.outcome is not None
+    assert interp.frontier.outcome.reason == "step.agent_input_invalid"
+
+
+def _failed_step(interp):
+    return next(p for t, p in interp.events if t == "run.step.failed")
+
+
+def test_an_unpinned_agent_node_says_why_and_what_to_do():
+    """OpenAgenticFramework#704: the step failed with the bare code ``agent_not_pinned`` and no
+    message, so the run page said "Step failed agent_not_pinned" and the assistant could not tell
+    that the agent had to be published first (live, 3 Dec 2026, a workflow test before its agent's
+    publish was approved). The code stays; a fixed message says what it means."""
+    g = graph([node("t", "trigger.manual"), node("a", "agent.published")], [edge("t", "a")])
+    interp, _, _ = start(g, [{"task": "x"}])
+    error = _failed_step(interp)["error"]
+    assert error["code"] == "agent_not_pinned"
+    assert error["message"] == (
+        "The agent this step calls has no published version this run can use. Publish it, or "
+        "choose an agent that is published, then run the test again."
+    )
+    assert interp.frontier.outcome is not None
+    assert interp.frontier.outcome.reason == "agent_not_pinned"
+
+
+def test_an_unpinned_subworkflow_node_says_why_and_what_to_do():
+    g = graph(
+        [node("t", "trigger.manual"), node("s", "logic.subworkflow", mode="all_items")],
+        [edge("t", "s")],
+    )
+    interp, _, _ = start(g, [{"task": "x"}])
+    error = _failed_step(interp)["error"]
+    assert error["code"] == "workflow_not_pinned"
+    assert error["message"] == (
+        "The workflow this step calls has no published version this run can use. Publish it, or "
+        "choose a workflow that is published, then run the test again."
+    )
