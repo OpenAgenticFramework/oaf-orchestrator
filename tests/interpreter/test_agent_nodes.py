@@ -354,3 +354,37 @@ def test_an_unpinned_subworkflow_node_says_why_and_what_to_do():
         "The workflow this step calls has no published version this run can use. Publish it, or "
         "choose a workflow that is published, then run the test again."
     )
+
+
+def _code_then_agent(mode: str, **settings):
+    """A ``data.code`` step returning ``[{"url": ...}]`` into an agent step whose edge maps
+    ``task = item``: the shape a real run had when the agent step crashed in ``all_items``."""
+    g = graph(
+        [
+            node("t", "trigger.manual"),
+            node("code", "data.code", source="def run(items): return items", mode="all_items"),
+            node("a", "agent.published", mode=mode, agent_id=AGENT, **settings),
+        ],
+        [edge("t", "code"), edge("code", "a", task="item")],
+    )
+    return with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+
+
+def test_an_all_items_agent_step_starts_one_child_per_item():
+    """In ``all_items`` the settings resolve once, as one dict, and every item's child uses them.
+    Reading them as a per-item list raised StopIteration and failed the step result with a 500."""
+    items = [{"url": "https://example.test/a"}, {"url": "https://example.test/b"}]
+    for mode in ("per_item", "all_items"):
+        interp, m9, _ = start(_code_then_agent(mode), items)
+        assert interp.frontier.outcome is None, mode  # parked on its children
+        assert [r.input for r in m9.requests] == [
+            {"message": str(items[0])},
+            {"message": str(items[1])},
+        ], mode
+        assert [r.thread_key for r in m9.requests] == [None, None], mode
+
+
+def test_an_all_items_agent_step_gives_every_child_the_one_thread_key():
+    items = [{"url": "https://example.test/a"}, {"url": "https://example.test/b"}]
+    _, m9, _ = start(_code_then_agent("all_items", thread_key="{{ items[0].task.url }}"), items)
+    assert [r.thread_key for r in m9.requests] == ["https://example.test/a"] * 2
