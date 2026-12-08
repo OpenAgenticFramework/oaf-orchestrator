@@ -193,12 +193,16 @@ def start(interp: "Interpreter", node: Node, activation: NodeActivation) -> None
             # ``stop`` fails the step before any child starts, as a loop and a box step do.
             interp._complete_platform(node, activation, {}, failures)
             return
-        resolved = iter(settings if isinstance(settings, list) else [])
+        # ``per_item``: a list aligned with the items that resolved. ``all_items``: one dict for
+        # the whole step, which every item's child uses.
+        sent = [i for i in range(len(activation.items)) if i not in skipped]
+        per_item = settings if isinstance(settings, list) else [settings] * len(sent)
+        by_index = dict(zip(sent, per_item, strict=True))
         unsent = {f.item_index for f in message_failures}
         for index, item in enumerate(activation.items):
             if index in skipped:
                 continue
-            thread = str(next(resolved).get("thread_key") or "").strip()
+            thread = str(by_index[index].get("thread_key") or "").strip()
             if index in unsent:
                 continue
             request = StartRunRequest(
