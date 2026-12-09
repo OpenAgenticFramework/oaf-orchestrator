@@ -818,6 +818,11 @@ class Interpreter:
         if skipped is not None:
             self.frontier.skip_reasons[node.id] = skipped
         self.frontier.outputs[node.id] = emitted
+        if node.kind.slug == "output.artifact":
+            saved = [i["file"] for i in emitted if isinstance(i.get("file"), dict)]
+            self.frontier.artifact_file_ids = _unique(
+                [*self.frontier.artifact_file_ids, *_file_ids(saved)]
+            )
         self.frontier.last_output = emitted
         self.frontier.last_output_refs = list(refs.values())
         if refs:
@@ -1093,6 +1098,12 @@ class Interpreter:
                 output["items_refs"] = [
                     r.model_dump(mode="json") for r in self.frontier.last_output_refs
                 ]
+            # M09 section 4: the files the run made, each once, in the order they were saved.
+            file_ids = _unique(
+                [*self.frontier.artifact_file_ids, *_file_ids(self.frontier.last_output)]
+            )
+            if file_ids:
+                output["file_ids"] = file_ids
         self.frontier.outcome = Outcome(
             status=status,
             reason=reason,
@@ -1117,6 +1128,21 @@ class Interpreter:
         if f.outcome is None and not f.ready and not f.box_queue and f.assigned is None:
             if not f.loop_stack and not f.parked:
                 self._finish("succeeded")
+
+
+def _file_ids(value: Any) -> list[str]:
+    """Every file ``value`` names by a ``FileRef`` (``{"$file": ...}``), at any depth, in order."""
+    if isinstance(value, dict):
+        own = value.get("$file")
+        found = [own] if isinstance(own, str) else []
+        return found + [f for v in value.values() for f in _file_ids(v)]
+    if isinstance(value, list):
+        return [f for v in value for f in _file_ids(v)]
+    return []
+
+
+def _unique(ids: list[str]) -> list[str]:
+    return list(dict.fromkeys(ids))
 
 
 def advance(

@@ -274,6 +274,9 @@ class Frontier(BaseModel):
     #: inline items only, and ``node.<id>`` is not offered for a node listed here.
     output_refs: dict[str, dict[str, ItemsRef]] = Field(default_factory=dict)
     last_output_refs: list[ItemsRef] = Field(default_factory=list)
+    #: The files the run's ``output.artifact`` steps saved, in order: the run's output lists them
+    #: in ``file_ids`` whatever later steps do with the items (M08 node table).
+    artifact_file_ids: list[str] = Field(default_factory=list)
     outcome: Outcome | None = None
     # Task 3b: platform steps waiting without a box, and what the caller must do with this frontier.
     parked: list[Parked] = Field(default_factory=list)
