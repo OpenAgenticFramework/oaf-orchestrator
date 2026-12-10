@@ -34,7 +34,13 @@ from typing import Any
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import CURRENT_OPERATION, RunScope, Target, TargetRef
 from oaf_kernel.contracts.m04_providers import HeaderInjection, ModelRef, ProviderRoute, RunSpend
-from oaf_kernel.contracts.m05_tools import ConnectionInfo, RouteSpec, ToolDescriptor, ToolRef
+from oaf_kernel.contracts.m05_tools import (
+    ConnectionInfo,
+    ReleaseGeneration,
+    RouteSpec,
+    ToolDescriptor,
+    ToolRef,
+)
 from oaf_kernel.contracts.m06_agents import (
     IDLE_PAUSE_DEFAULT_S,
     MAX_RUN_TIME_LONG_LIVED_DEFAULT_S,
@@ -100,6 +106,8 @@ __all__ = [
 #: The slice's first agent: one provider, one model, no tools, no children, no knowledge.
 PROVIDER_ID = "prv_00000000000000000000000000000001"
 IMAGE_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+# An older release generation's image of the same engine version (OpenAgenticFramework#34).
+OLD_GENERATION_IMAGE = "sha256:" + "7" * 64
 #: ``OAF_DIAGNOSTIC_IMAGE`` in tests: the diagnostic box image, by digest (P2-5).
 WORKFLOW_ID = "wf_" + "0" * 31 + "1"
 WORKFLOW_IMAGE = "ghcr.io/openagenticframework/oaf-box-workflow@sha256:" + "f" * 64
@@ -288,7 +296,13 @@ def fake_runner(files: SnapshotStore | None = None) -> FakeRunner:
     without it a snapshot is ``box.snapshot_failed`` and a restore ``box.start_failed``.
     """
     return FakeRunner(
-        images=[IMAGE_DIGEST, DIAGNOSTIC_IMAGE, WORKFLOW_IMAGE, INGESTION_IMAGE],
+        images=[
+            IMAGE_DIGEST,
+            OLD_GENERATION_IMAGE,
+            DIAGNOSTIC_IMAGE,
+            WORKFLOW_IMAGE,
+            INGESTION_IMAGE,
+        ],
         maximum_limits=MAXIMUM_LIMITS.model_copy(update={"workspace_mb": 2048}),
         files=files,
     )
@@ -919,3 +933,47 @@ def draft_call(tool_id: str) -> dict[str, object]:
         "args_digest": args_digest(args),
         "proposed_call": ProposedCall(schema_version=1, input=args),
     }
+
+
+@dataclass
+class StubGenerations:
+    """M05's two release generation reads (OpenAgenticFramework#33, #34), planted by a test.
+
+    ``current`` is ``None`` by default: the installation records no generation, as an api from
+    before #33, and every run is written with none.
+    """
+
+    stored: dict[str, ReleaseGeneration] = field(default_factory=dict)
+    current: str | None = None
+    current_asked: int = 0
+    #: Raised by ``current_release_generation`` instead of answering: M05 failing to answer.
+    failure: ApiError | None = None
+
+    def record(self, generation: str, image: str, *, current: bool = True) -> ReleaseGeneration:
+        stored = ReleaseGeneration(
+            generation=generation,
+            engine_descriptors=(
+                EngineDescriptor(engine_id="minimal", version="1", image_digest=image),
+            ),
+            platform_packages=(),
+            recorded_at=datetime(2026, 12, 10, tzinfo=UTC),
+        )
+        self.stored[generation] = stored
+        if current:
+            self.current = generation
+        return stored
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
+        self.current_asked += 1
+        if self.failure is not None:
+            raise self.failure
+        if self.current is None:
+            raise ApiError("platform.unavailable", status=503, details={"operation": "m05"})
+        return self.stored[self.current]
+
+    async def get_release_generation(
+        self, ctx: TenantContext, generation: str
+    ) -> ReleaseGeneration:
+        if generation not in self.stored:
+            raise ApiError("platform.internal", status=500)
+        return self.stored[generation]

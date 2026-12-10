@@ -35,7 +35,14 @@ from oaf_orchestrator.interpreter.store import interpreter_for, load_state, read
 from oaf_orchestrator.workflow_children import WorkflowChildren, workflow_child_refs
 from tests.db.support import AGENT_ID, Wiring, wiring
 from tests.dbfixtures import Rows
-from tests.fakes import PROVIDER_ID, WORKFLOW_ID, frozen_agent, frozen_workflow
+from tests.fakes import (
+    IMAGE_DIGEST,
+    OLD_GENERATION_IMAGE,
+    PROVIDER_ID,
+    WORKFLOW_ID,
+    frozen_agent,
+    frozen_workflow,
+)
 from tests.interpreter.support import edge, node
 
 CHILD_WF = "wf_" + "0" * 31 + "2"
@@ -806,3 +813,45 @@ def test_a_workflow_scope_names_every_pinned_child() -> None:
         ERROR_WF,
     }
     assert workflow_child_refs(frozen_workflow([node("manual", "trigger.manual")], [])) == set()
+
+
+GEN_OLD = "sha256:" + "a" * 64
+GEN_NEW = "sha256:" + "b" * 64
+
+
+async def test_an_agent_step_child_inherits_the_workflow_runs_generation(kit, su) -> None:
+    """OpenAgenticFramework#34 point 1: the child of an agent step takes its own frozen version's
+    generation, else the parent run's -- here the agent version records none, so the child runs on
+    the workflow version's generation and starts that generation's image, not the file's."""
+    wired, caller = kit
+    wired.generations.record(GEN_OLD, OLD_GENERATION_IMAGE, current=False)
+    wired.generations.record(GEN_NEW, IMAGE_DIGEST)
+    wired.workflows.publish(agent_flow().model_copy(update={"release_generation": GEN_OLD}))
+    run = await wired.service.start_run(caller.context(), start(items=[{"text": "one"}]))
+    parent = await claim(wired, run.id)
+    await asyncio.wait_for(wired.worker.drive(parent), DRIVE_S)
+
+    [child] = runs_of(su, run.id)
+    child_id = as_run(child[0])
+    assert row(su, child_id, "release_generation") == (GEN_OLD,)
+    assert [
+        e["release_generation"] for e in events(su, child_id, "run.run.generation_assigned")
+    ] == [GEN_OLD]
+    await claim(wired, child_id)
+    assert wired.runner.specs[-1].image == OLD_GENERATION_IMAGE
+
+
+async def test_an_agent_step_child_takes_its_own_versions_generation_first(kit, su) -> None:
+    wired, caller = kit
+    wired.generations.record(GEN_OLD, OLD_GENERATION_IMAGE, current=False)
+    wired.generations.record(GEN_NEW, IMAGE_DIGEST)
+    wired.agents.publish(
+        AGENT_ID, 1, frozen_agent().model_copy(update={"release_generation": GEN_NEW})
+    )
+    wired.workflows.publish(agent_flow().model_copy(update={"release_generation": GEN_OLD}))
+    run = await wired.service.start_run(caller.context(), start(items=[{"text": "one"}]))
+    parent = await claim(wired, run.id)
+    await asyncio.wait_for(wired.worker.drive(parent), DRIVE_S)
+
+    [child] = runs_of(su, run.id)
+    assert row(su, as_run(child[0]), "release_generation") == (GEN_NEW,)

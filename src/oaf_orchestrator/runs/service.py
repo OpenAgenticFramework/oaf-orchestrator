@@ -52,7 +52,7 @@ from oaf_kernel.contracts.m06_agents import (
     FrozenAgent,
     check_thread_key,
 )
-from oaf_kernel.contracts.m07_engines import EngineDescriptor, cap_conversation
+from oaf_kernel.contracts.m07_engines import EngineDescriptor, cap_conversation, get_engine_in
 from oaf_kernel.contracts.m08_workflows import WorkflowVersionRef
 from oaf_kernel.contracts.m09_orchestrator import (
     BOX_REPORTABLE_TYPES,
@@ -180,6 +180,7 @@ from oaf_orchestrator.ports import (
     Identity,
     Notifications,
     Providers,
+    ReleaseGenerations,
     Runner,
     Threads,
     Tools,
@@ -224,7 +225,8 @@ _COLUMNS = """
     system_task, status, status_reason, failed_step, limit_hit, parent_run_id, root_run_id,
     awaited, trigger, started_by_kind, started_by_id, test, summary_only, long_lived,
     untrusted_input_seen, input, output, queued_at, started_at, ended_at, fencing, attempt,
-    max_attempts, max_run_time_s, box_id, engine_id, engine_version, engine_image, thread_id
+    max_attempts, max_run_time_s, box_id, engine_id, engine_version, engine_image, thread_id,
+    release_generation
 """
 
 _INSERT_RUN = text(
@@ -234,17 +236,23 @@ _INSERT_RUN = text(
           test_snapshot_id, node_id, system_task, status, parent_run_id, root_run_id, awaited,
           started_by_kind, started_by_id, test, summary_only, max_run_time_s, max_attempts,
           input, idempotency_key, engine_id, engine_version, untrusted_input_seen, thread_id,
-          conversation, parent_deadline, trigger, long_lived)
+          conversation, parent_deadline, trigger, long_lived, release_generation)
     VALUES ((SELECT oaf.current_tenant()), :id, :kind, :definition_kind, :definition_id,
             :definition_version, :test_snapshot_id, :node_id, :system_task, 'queued',
             :parent_run_id, :root_run_id, :awaited, :started_by_kind, :started_by_id, :test,
             :summary_only, :max_run_time_s, :max_attempts, CAST(:input AS jsonb),
             :idempotency_key, :engine_id,
             :engine_version, :untrusted_input_seen, :thread_id, CAST(:conversation AS jsonb),
-            :parent_deadline, CAST(:trigger AS jsonb), :long_lived)
+            :parent_deadline, CAST(:trigger AS jsonb), :long_lived, :release_generation)
  RETURNING {_COLUMNS}
     """
 )
+# Every write that stores a release generation holds this shared, so M05's collection (which
+# takes it exclusive, ``RELEASE_LOCK = (5, 2)`` in oaf-api) never removes a generation a run is
+# being written with (M05 *Amendments (2026-12-10, OpenAgenticFramework#35)*).
+_SHARE_RELEASE_LOCK = text("SELECT pg_advisory_xact_lock_shared(5, 2)")
+# The runs that start an engine box, whose image a release generation names.
+_ENGINE_RUN_KINDS = frozenset({"agent", "quick_agent", "assistant"})
 # S30-3's key, per (tenant, caller, key). The tenant is the wall's, never a parameter.
 _EXPIRE_KEY = text(
     """
@@ -621,6 +629,13 @@ def error(code: str, **details: object) -> ApiError:
     return ApiError(code, status=ERROR_CODES[code], details=dict(details))
 
 
+def _no_current_generation(refused: ApiError) -> bool:
+    """Whether M05's refusal means *no generation is recorded* rather than *could not answer*."""
+    if refused.status == 404:
+        return True
+    return refused.code == "platform.unavailable" and refused.status == 503
+
+
 class RunService:
     """``Runs``, ``RunEvents`` and ``BoxReports``, over this module's own schema."""
 
@@ -641,6 +656,7 @@ class RunService:
         assistant: AssistantDefinitions | None = None,
         runner: Runner | None = None,
         box_broker_url: str | None = None,
+        generations: ReleaseGenerations | None = None,
     ) -> None:
         self._engine = engine
         #: The broker as the box sees it (``OAF_BOX_BROKER_URL``): a step's routes are addresses on
@@ -665,6 +681,10 @@ class RunService:
         #: M13's ``notify_pending_action``, for a human node a box step's report makes ready
         #: (Task 5). Unwired, the logging stand-in (``LoggedNotifications``): never dropped.
         self._notifications: Notifications = notifications or LoggedNotifications()
+        #: M05's release generation reads (OpenAgenticFramework#33 and #34): the generation a new
+        #: run records, and the one ``get_run_pins`` reads back. ``None`` in wiring with no M05:
+        #: runs then record none and resolve from the descriptor file, as before.
+        self._generations = generations
         #: M08, for a workflow run's frozen graph at each step report (phase 4). ``None`` in
         #: wiring that serves no workflow run: its step work is then refused, never guessed.
         self._workflows = workflows
@@ -874,10 +894,14 @@ class RunService:
                 await self._identity.record_run_scope(ctx, run_id, scope)
 
             limit = frozen.limits.max_run_time_s or self._default_run_time_s
+            generation, assigned = await self._run_generation(
+                conn, ctx, run_id, getattr(frozen, "release_generation", None)
+            )
             row = (
                 await conn.execute(
                     _INSERT_RUN,
                     {
+                        "release_generation": generation,
                         "id": run_uuid,
                         "kind": "agent",
                         "definition_kind": definition.kind,
@@ -935,6 +959,7 @@ class RunService:
                 # S30-3: the starter says the input holds outside text. Recorded with the flag in
                 # the run's first transaction, so the history explains the flag from its start.
                 events.append(RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": "run_input"}))
+            events.extend(assigned)
             await insert_events(conn, ctx.tenant_id, run_id, events, ctx.actor)
             return _run(row, ctx.tenant_id)
 
@@ -1036,10 +1061,14 @@ class RunService:
             scope = workflow_scope(frozen, definition=definition, started_by=started_by.id)
             with idempotency_key(f"{run_id}:record_run_scope"):
                 await self._identity.record_run_scope(ctx, run_id, scope)
+            generation, assigned = await self._run_generation(
+                conn, ctx, run_id, frozen.release_generation
+            )
             row = (
                 await conn.execute(
                     _INSERT_RUN,
                     {
+                        "release_generation": generation,
                         "id": run_uuid,
                         "kind": "workflow",
                         "definition_kind": "workflow",
@@ -1087,6 +1116,7 @@ class RunService:
             ]
             if untrusted:
                 events.append(RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": "run_input"}))
+            events.extend(assigned)
             await insert_events(conn, ctx.tenant_id, run_id, events, ctx.actor)
             return _run(row, ctx.tenant_id)
 
@@ -1185,6 +1215,68 @@ class RunService:
             "long_lived": long_lived,
         }
 
+    async def _run_generation(
+        self,
+        conn: AsyncConnection,
+        ctx: TenantContext,
+        run_id: str,
+        frozen_generation: str | None,
+    ) -> tuple[str | None, list[RunEventIn]]:
+        """The release generation a new run records, in ``start_run``'s transaction (M09
+        *Amendments (2026-12-09, OpenAgenticFramework#34)* point 1), and the
+        ``run.run.generation_assigned`` event that records it.
+
+        A run of a frozen version or test snapshot takes the object's own generation; every other
+        run one read of ``M05.current_release_generation``. The shared release lock is taken
+        before the row is written, so a collection cannot remove the generation meanwhile.
+
+        **No generation is not an error here yet.** An api from before OpenAgenticFramework#33
+        records none and serves no read, and a frozen object from before the backfill names none:
+        the run is then written with ``NULL`` and resolves from the descriptor file at its claim,
+        exactly as before, and the runner admits its image from the release list.
+        """
+        source = "frozen"
+        generation = frozen_generation
+        if generation is None:
+            source = "current"
+            generation = await self._current_generation(ctx)
+        if generation is None:
+            return None, []
+        await conn.execute(_SHARE_RELEASE_LOCK)
+        event = RunEventIn(
+            type="run.run.generation_assigned",
+            payload={
+                "run_id": run_id,
+                "release_generation": generation,
+                "reason": "created",
+                "source": source,
+            },
+        )
+        return generation, [event]
+
+    async def _current_generation(self, ctx: TenantContext) -> str | None:
+        """M05's current generation, or ``None`` when the api records none.
+
+        Exactly two answers mean *none*: ``platform.unavailable`` with status 503, which is how
+        the contract says no generation is recorded (``current_release_generation``), and a 404,
+        which is an api from before OpenAgenticFramework#33 that serves no such route. Any other
+        failure is raised, so the start fails and is retried, and no run is queued with ``NULL``
+        because M05 could not be asked.
+        """
+        if self._generations is None:
+            return None
+        try:
+            return (await self._generations.current_release_generation(ctx)).generation
+        except ApiError as refused:
+            if not _no_current_generation(refused):
+                raise
+            logger.warning(
+                "no current release generation (%s %s); the run resolves from the descriptor file",
+                refused.status,
+                refused.code,
+            )
+            return None
+
     async def _queue_plain(
         self,
         conn: AsyncConnection,
@@ -1194,7 +1286,8 @@ class RunService:
         req: StartRunRequest,
     ) -> Any:
         """Insert the run and its first events, in the start's transaction."""
-        row = (await conn.execute(_INSERT_RUN, insert)).one()
+        generation, assigned = await self._run_generation(conn, ctx, run_id, None)
+        row = (await conn.execute(_INSERT_RUN, {**insert, "release_generation": generation})).one()
         await conn.execute(_INSERT_SEQ, {"run": row.id})
         events = [
             RunEventIn(
@@ -1208,6 +1301,7 @@ class RunService:
         ]
         if req.untrusted_input:
             events.append(RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": "run_input"}))
+        events.extend(assigned)
         await insert_events(conn, ctx.tenant_id, run_id, events, ctx.actor)
         return row
 
@@ -1378,10 +1472,14 @@ class RunService:
                     conn, ctx, parent_id, parent_uuid, row, parent_frozen, frozen
                 )
             untrusted = parent.untrusted_input_seen or req.untrusted_input
+            generation, assigned = await self._run_generation(
+                conn, ctx, run_id, frozen.release_generation
+            )
             row = (
                 await conn.execute(
                     _INSERT_RUN,
                     {
+                        "release_generation": generation,
                         "id": run_uuid,
                         "kind": "agent",
                         "definition_kind": "agent",
@@ -1433,6 +1531,7 @@ class RunService:
             if untrusted:
                 source = "parent" if parent.untrusted_input_seen else "run_input"
                 events.append(RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": source}))
+            events.extend(assigned)
             await insert_events(conn, ctx.tenant_id, run_id, events, ctx.actor)
             await wait_for_child(conn, ctx.tenant_id, parent_id, run_id, awaited, ctx.actor)
             return _run(row, ctx.tenant_id)
@@ -1599,10 +1698,12 @@ class RunService:
         if summary_only and not script.summary_only:
             # Inherited from the parent: the child keeps its script as the parent keeps its own.
             kept_input = {k: v for k, v in kept_input.items() if k != "trigger_payload"}
+        generation, assigned = await self._run_generation(conn, ctx, run_id, None)
         row = (
             await conn.execute(
                 _INSERT_RUN,
                 {
+                    "release_generation": generation,
                     "id": run_uuid,
                     "kind": "diagnostic",
                     "definition_kind": DIAGNOSTIC_DEFINITION.kind,
@@ -1647,6 +1748,7 @@ class RunService:
         if untrusted:
             source = "parent" if parent is not None and parent.untrusted_input_seen else "run_input"
             events.append(RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": source}))
+        events.extend(assigned)
         await insert_events(conn, ctx.tenant_id, run_id, events, ctx.actor)
         return _run(row, ctx.tenant_id)
 
@@ -1900,6 +2002,7 @@ class RunService:
             # #601: a schedule or webhook that sends no value gets the declared default.
             payload = check_agent_input(agent, payload, ref=f"{target.id}@{target.version}")
             scope = agent_scope(agent, definition=definition, started_by=ctx.actor.id)
+            frozen_generation = agent.release_generation
             params = {
                 "summary_only": False,
                 "max_run_time_s": agent.limits.max_run_time_s or self._default_run_time_s,
@@ -1915,6 +2018,7 @@ class RunService:
                 ctx, WorkflowVersionRef(workflow_id=target.id, version=target.version)
             )
             scope = workflow_scope(workflow, definition=definition, started_by=ctx.actor.id)
+            frozen_generation = workflow.release_generation
             params = {
                 "summary_only": workflow.settings.summary_only,
                 "max_run_time_s": workflow.settings.max_run_time_s or self._default_run_time_s,
@@ -1928,10 +2032,12 @@ class RunService:
             # (oaf-kernel#156), as for a triggered diagnostic run.
             await self._identity.record_run_scope(ctx, run_id, scope, trigger_id=trigger["id"])
         run_uuid = str(to_uuid(run_id, "run"))
+        generation, assigned = await self._run_generation(conn, ctx, run_id, frozen_generation)
         row = (
             await conn.execute(
                 _INSERT_RUN,
                 {
+                    "release_generation": generation,
                     "id": run_uuid,
                     "kind": target.kind,
                     "definition_kind": target.kind,
@@ -1971,6 +2077,7 @@ class RunService:
             ),
             RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": "run_input"}),
         ]
+        events.extend(assigned)
         await insert_events(conn, ctx.tenant_id, run_id, events, ctx.actor)
 
     async def get_triggered_run(
@@ -2253,9 +2360,38 @@ class RunService:
         return RunPins(
             definition=definition,
             packages=packages,
-            image_versions={},
+            image_versions=await self._image_versions(ctx, row),
             expression_language_version=None,
+            release_generation=row.release_generation,
         )
+
+    async def _image_versions(self, ctx: TenantContext, row: Any) -> dict[str, str]:
+        """The engine image a run of a release generation starts, as
+        ``{"<engine_id>@<version>": digest}`` (M09 *Amendments (2026-12-09,
+        OpenAgenticFramework#33)* point 1), from that generation's descriptors through
+        ``get_engine_in`` -- the same resolution the claim's box spec makes, so the runner admits
+        exactly the image the worker asks for.
+
+        Empty for a run with no generation (it resolves from the descriptor file, and the runner
+        admits it from the release list) and for one that starts no engine box. An assistant run
+        records its engine at its first launch; until then it is the generation's assistant
+        engine, which is what that launch picks.
+        """
+        if row.release_generation is None or row.definition_kind not in _ENGINE_RUN_KINDS:
+            return {}
+        if self._generations is None:
+            raise ApiError("platform.unavailable", status=503, details={"operation": "m05"})
+        from oaf_orchestrator.engine.boxspec import assistant_engine
+
+        stored = await self._generations.get_release_generation(ctx, row.release_generation)
+        if row.engine_id is not None and row.engine_version is not None:
+            descriptor = get_engine_in(stored.engine_descriptors, row.engine_id, row.engine_version)
+        else:
+            found = assistant_engine(stored.engine_descriptors)
+            if found is None:
+                return {}
+            descriptor = found
+        return {f"{descriptor.engine_id}@{descriptor.version}": descriptor.image_digest}
 
     async def _workflow_package_pins(self, ctx: TenantContext, run_id: str) -> list[PackagePin]:
         """A workflow run's package pins (OpenAgenticFramework#671): those of its frozen graph's
@@ -3023,6 +3159,18 @@ class RunService:
                 )
             ).scalar_one()
         return bool(answer)
+
+    async def generations_in_use(self) -> list[str]:
+        """Every release generation a run that has not ended names, sorted (M09 *Amendments
+        (2026-12-10, OpenAgenticFramework#35)*): what M05's collection must keep.
+
+        Installation scope, no credential (``kinds=None``): served through the definer
+        ``oaf.generations_in_use()`` (0004e), because the run table is behind the tenant wall and
+        the caller holds no tenant credential. The answer is digests only.
+        """
+        async with joined_or_untenanted(self._engine) as conn:
+            rows = (await conn.execute(text("SELECT oaf.generations_in_use()"))).scalars().all()
+        return sorted({str(row) for row in rows})
 
     async def queue_health(self) -> QueueHealth:
         """Platform health, counts only: how many runs are queued, and the oldest one's wait.

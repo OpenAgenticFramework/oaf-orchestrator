@@ -94,7 +94,7 @@ _MARKED_UNTRUSTED = "run.input.marked_untrusted"
 _PARENT = text(
     """
     SELECT r.status, r.status_reason, r.root_run_id, r.test, r.summary_only,
-           r.untrusted_input_seen, r.error_workflow_of, d.deadline,
+           r.untrusted_input_seen, r.error_workflow_of, r.release_generation, d.deadline,
            floor(extract(epoch FROM (d.deadline - clock_timestamp())))::bigint AS remaining
       FROM m09_orchestrator.runs AS r,
            LATERAL (SELECT LEAST(COALESCE(r.started_at, now())
@@ -111,15 +111,18 @@ _INSERT_RUN = text(
           test_snapshot_id, node_id, status, parent_run_id, root_run_id, awaited, started_by_kind,
           started_by_id, test, summary_only, max_run_time_s, max_attempts, input,
           idempotency_key, engine_id, engine_version, untrusted_input_seen, thread_id,
-          conversation, parent_deadline, long_lived, error_workflow_of)
+          conversation, parent_deadline, long_lived, error_workflow_of, release_generation)
     VALUES ((SELECT oaf.current_tenant()), :id, :run_kind, :kind, :definition_id,
             :definition_version, :test_snapshot_id, :node_id, 'queued', :parent_run_id,
             :root_run_id, :awaited,
             :started_by_kind, :started_by_id, :test, :summary_only, :max_run_time_s, :max_attempts,
             CAST(:input AS jsonb), :id_text, :engine_id, :engine_version, :untrusted, :thread_id,
-            CAST(:conversation AS jsonb), :parent_deadline, :long_lived, :error_workflow_of)
+            CAST(:conversation AS jsonb), :parent_deadline, :long_lived, :error_workflow_of,
+            :release_generation)
     """
 )
+# The shared release lock every write that stores a generation holds (``runs.service``).
+_SHARE_RELEASE_LOCK = text("SELECT pg_advisory_xact_lock_shared(5, 2)")
 _INSERT_SEQ = text(
     """
     INSERT INTO m09_orchestrator.run_seq (tenant_id, run_id, seq)
@@ -432,6 +435,7 @@ class WorkflowChildren:
             long_lived=frozen.long_lived,
             thread_id=thread_id,
             conversation=[turn.model_dump(mode="json") for turn in conversation],
+            generation=frozen.release_generation,
         )
         return child_id
 
@@ -538,6 +542,7 @@ class WorkflowChildren:
             long_lived=False,
             thread_id=None,
             conversation=[],
+            generation=frozen.release_generation,
         )
         return child_id
 
@@ -560,6 +565,7 @@ class WorkflowChildren:
         thread_id: str | None,
         conversation: list[dict[str, Any]],
         run_kind: str | None = None,
+        generation: str | None = None,
     ) -> None:
         """The queued child, its first events, and the parent's side: ``run.child.started`` and,
         for an awaited child, its ``child`` wait keyed by the frontier's call."""
@@ -574,6 +580,13 @@ class WorkflowChildren:
         lineage = parent_uuid if error_workflow else None
         if not error_workflow and definition.kind == "workflow":
             lineage = None if parent.error_workflow_of is None else str(parent.error_workflow_of)
+        # The child's release generation (M09 *Amendments (2026-12-09, OpenAgenticFramework#34)*
+        # point 1): its own frozen version's when it has one, else the parent run's -- a quick
+        # agent's is the workflow version it came from, which is the parent's. ``None`` only when
+        # neither records one, and then it resolves from the descriptor file, as before.
+        release_generation = generation or parent.release_generation
+        if release_generation is not None:
+            await conn.execute(_SHARE_RELEASE_LOCK)
         await conn.execute(
             _INSERT_RUN,
             {
@@ -609,6 +622,7 @@ class WorkflowChildren:
                 "parent_deadline": parent.deadline,
                 "long_lived": long_lived,
                 "error_workflow_of": lineage,
+                "release_generation": release_generation,
             },
         )
         await conn.execute(_INSERT_SEQ, {"run": child_uuid})
@@ -619,6 +633,18 @@ class WorkflowChildren:
             "parent_run_id": run_id,
         }
         events = [RunEventIn(type="run.run.queued", payload=queued)]
+        if release_generation is not None:
+            events.append(
+                RunEventIn(
+                    type="run.run.generation_assigned",
+                    payload={
+                        "run_id": child_id,
+                        "release_generation": release_generation,
+                        "reason": "created",
+                        "source": "frozen",
+                    },
+                )
+            )
         if untrusted:
             source = "parent" if parent.untrusted_input_seen else "run_input"
             events.append(RunEventIn(type=_MARKED_UNTRUSTED, payload={"source": source}))

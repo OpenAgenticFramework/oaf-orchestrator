@@ -645,7 +645,10 @@ async def test_queue_depth_answers_two_numbers_and_its_owner_reads_two_columns(s
             "AND has_column_privilege('oaf_fleet', attrelid, attnum, 'SELECT')"
         ).fetchall()
     }
-    assert readable == {"status", "queued_at"}
+    # ``release_generation`` is read by ``oaf.generations_in_use()`` (0004e), which this role also
+    # owns. It is a platform release's digest, the same for every tenant, so it names no tenant,
+    # run or definition either.
+    assert readable == {"status", "queued_at", "release_generation"}
 
 
 async def test_queue_depth_is_also_the_workers(worker_engine) -> None:
