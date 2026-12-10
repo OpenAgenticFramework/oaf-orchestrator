@@ -52,7 +52,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.uv.sources]
-oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "9d604bb14f3552e37d48f21aff9d39c2e02af637" }
+oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "8f3d2019508f9ea6e52b4ee897a6e5ae817d8732" }
 
 [dependency-groups]
 dev = [

@@ -22,6 +22,7 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueApprovalViewRequest,
     CatalogueImportView,
     ConnectionInfo,
+    ReleaseGeneration,
     RouteSpec,
     ToolDescriptor,
     ToolRef,
@@ -238,6 +239,21 @@ class Tools(Protocol):
     async def describe_tool(self, ctx: TenantContext, ref: ToolRef) -> ToolDescriptor:
         """A pinned tool's descriptor (P3-5d): its effect, idempotency key, reconcile operation,
         connection kind and hosts -- what the one approval gate and the untrusted marking read."""
+        ...
+
+
+class ReleaseGenerations(Protocol):
+    """M05's release generation reads (M09 *Amendments (2026-12-09, OpenAgenticFramework#33 and
+    #34)*): the generation a run records at ``start_run``, and the one its claims read back."""
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
+        """The current generation; ``platform.unavailable`` when none is recorded."""
+        ...
+
+    async def get_release_generation(
+        self, ctx: TenantContext, generation: str
+    ) -> ReleaseGeneration:
+        """A stored generation; ``platform.internal`` when it is not stored."""
         ...
 
 

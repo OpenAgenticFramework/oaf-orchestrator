@@ -51,7 +51,10 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueApprovalViewRequest,
     CatalogueImportView,
     ConnectionInfo,
+    CurrentReleaseGenerationQuery,
     GetConnection,
+    GetReleaseGeneration,
+    ReleaseGeneration,
     RouteSpec,
     RouteSpecsRequest,
     ToolDescriptor,
@@ -364,6 +367,24 @@ class ToolsClient:
         (``ledger/gate.py``): every write/act call of that tool waits for a person."""
         with bind_credential(ctx):
             return await self._client.describe_tool(ref)
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
+        """``ToolsInternalV1.current_release_generation`` (OpenAgenticFramework#33) under the
+        caller's credential, for ``start_run``."""
+        with bind_credential(ctx):
+            answer = await self._client.current_release_generation(CurrentReleaseGenerationQuery())
+        return ReleaseGeneration.model_validate(answer.model_dump())
+
+    async def get_release_generation(
+        self, ctx: TenantContext, generation: str
+    ) -> ReleaseGeneration:
+        """``ToolsInternalV1.get_release_generation`` under the run's credential, for a claim and
+        for ``get_run_pins``."""
+        with bind_credential(ctx):
+            answer = await self._client.get_release_generation(
+                GetReleaseGeneration(generation=generation)
+            )
+        return ReleaseGeneration.model_validate(answer.model_dump())
 
     async def catalogue_approval_view(
         self, ctx: TenantContext, request: CatalogueApprovalViewRequest

@@ -45,6 +45,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     CreatePendingActionResponse,
     Done,
     ExportRunsForTenantRequest,
+    GenerationsInUseRequest,
+    GenerationsInUseResponse,
     GetOperationRequest,
     GetOperationResponse,
     GetPendingActionRequest,
@@ -210,6 +212,13 @@ class OrchestratorInternal:
         return ClaimCurrent(
             current=await self._service.claim_is_current(request.run_id, request.fencing)
         )
+
+    async def generations_in_use(
+        self, request: GenerationsInUseRequest
+    ) -> GenerationsInUseResponse:
+        """No credential and no tenant data: the generations live runs name, for M05's
+        collection (OpenAgenticFramework#35), through ``oaf.generations_in_use()``."""
+        return GenerationsInUseResponse(items=await self._service.generations_in_use())
 
     async def queue_health(self, request: QueueHealthRequest) -> QueueHealthResponse:
         """No credential and no tenant data: counts across the installation (A30)."""

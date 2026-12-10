@@ -157,6 +157,7 @@ def build_worker(settings: Settings) -> tuple[RunWorker, Clients]:
         ingestion_image=settings.ingestion_image,
         notifications=clients.notifications,
         assistant=clients.assistant,
+        generations=clients.tools,
     )
     return worker, clients
 

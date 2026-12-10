@@ -59,7 +59,7 @@ from typing import Any
 import httpx
 from oaf_kernel.context import Actor, TenantContext
 from oaf_kernel.contracts.m04_providers import ProviderRoute
-from oaf_kernel.contracts.m07_engines import EngineDescriptor, get_engine
+from oaf_kernel.contracts.m07_engines import EngineDescriptor, get_engine, get_engine_in
 from oaf_kernel.contracts.m09_orchestrator import (
     DEFAULT_RUN_TIME_S,
     DefinitionRef,
@@ -151,6 +151,7 @@ from oaf_orchestrator.ports import (
     Identity,
     Notifications,
     Providers,
+    ReleaseGenerations,
     Runner,
     Threads,
     Tools,
@@ -263,6 +264,7 @@ _PINS = text(
     """
     SELECT definition_kind, definition_id, definition_version, test_snapshot_id, node_id,
            engine_id, engine_version, max_run_time_s, status, status_reason, box_id, started_at,
+           release_generation,
            input, untrusted_input_seen, thread_id, conversation, parent_deadline, max_attempts,
            long_lived, test, workspace_snapshot_file_id, workspace_snapshot_digest, max_spend,
            (parent_deadline IS NOT NULL AND parent_deadline <= clock_timestamp())
@@ -659,8 +661,13 @@ class RunWorker:
         default_run_time_s: int = DEFAULT_RUN_TIME_S,
         ingestion_image: str | None = None,
         assistant: AssistantDefinitions | None = None,
+        generations: ReleaseGenerations | None = None,
     ) -> None:
         self._engine = engine
+        #: M05's ``get_release_generation`` (OpenAgenticFramework#33, #34): a run that records a
+        #: generation takes its engine image from that generation's descriptors, never from the
+        #: file. ``None`` fails such a run at its claim (``platform.unavailable``).
+        self._generations = generations
         #: M15's ``get_assistant_definition`` (glue#377), read at every claim of an assistant
         #: run. ``None`` fails every assistant run at its claim (``platform.unavailable``),
         #: before any box, rather than running it as something else.
@@ -1329,7 +1336,8 @@ class RunWorker:
             active.idle_pause_s = frozen.limits.idle_pause_s
         # The run's own pins, not the definition's: a published version is frozen, and the
         # engine the run starts with is the one recorded when it was queued.
-        descriptor = get_engine(self._descriptors, pins.engine_id, pins.engine_version)
+        engines = await self._engines_of(ctx, pins)
+        descriptor = get_engine_in(engines, pins.engine_id, pins.engine_version)
         routes = await self._routes(ctx, frozen.model.provider_ids)
         # Slice 2: the bound repository, read from M05 with the run's own credential. ``None``
         # for an agent with no ``git`` setting, whose spec then carries no connection route,
@@ -1417,14 +1425,15 @@ class RunWorker:
         # been wrong, and with ``_take_over_earlier_box`` the box could be an earlier claim's while
         # the record named a newer engine.
         descriptor: EngineDescriptor | None
+        engines = await self._engines_of(active.ctx, pins)
         if pins.engine_id is not None and pins.engine_version is not None:
-            descriptor = get_engine(
-                with_diagnostic(self._descriptors, self._diagnostic_image),
+            descriptor = get_engine_in(
+                with_diagnostic(engines, self._diagnostic_image),
                 pins.engine_id,
                 pins.engine_version,
             )
         else:
-            descriptor = assistant_engine(self._descriptors)
+            descriptor = assistant_engine(engines)
             if descriptor is None:
                 raise ApiError(
                     "engine.not_found", status=404, details={"engine": ASSISTANT_ENGINE_ID}
@@ -1818,6 +1827,18 @@ class RunWorker:
         )
 
     # --- long-lived runs and held waits (P3-5c) ------------------------------------------------
+
+    async def _engines_of(self, ctx: TenantContext, pins: Any) -> tuple[EngineDescriptor, ...]:
+        """The descriptors a run's engine resolves against (M09 *Amendments (2026-12-09,
+        OpenAgenticFramework#33)* points 2 and 4): its recorded generation's, read with the run's
+        credential, or the descriptor file's for a run that records none (queued by an
+        orchestrator from before the generation, or while the api records none)."""
+        if pins.release_generation is None:
+            return self._descriptors
+        if self._generations is None:
+            raise ApiError("platform.unavailable", status=503, details={"operation": "m05"})
+        stored = await self._generations.get_release_generation(ctx, pins.release_generation)
+        return tuple(stored.engine_descriptors)
 
     def _can_resume(self, engine_id: str | None, engine_version: str | None) -> bool:
         """``can_resume`` of the run's own engine pin, the built-in diagnostic engine included

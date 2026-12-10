@@ -102,6 +102,8 @@ def _service(
         runner=None if clients is None else clients.runner,
         # The broker as a box sees it, for a workflow step's routes (OpenAgenticFramework#671).
         box_broker_url=settings.box_broker_url,
+        # M05's release generation reads (OpenAgenticFramework#33, #34): what a new run records.
+        generations=None if clients is None else clients.tools,
     )
     return service, clients
 
