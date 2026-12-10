@@ -330,3 +330,42 @@ def test_an_assistant_box_carries_its_conversation_binding_and_started_model() -
             memory_binding=binding,
             thread_id="thr_1",
         )
+
+
+#: ``FrozenAgent``'s fields in the kernel the pinned engine and box images are built on (oaf-kernel
+#: d5ae753, release 2026.12.8). That model forbids any other key, so a definition naming one more
+#: is refused by the box before the engine starts ("spec.json is not an engine run spec", exit 70).
+#: A field added to ``FrozenAgent`` since must be left out of the box's file, or this list moves
+#: with a re-pin of those images.
+BOX_KERNEL_FROZEN_AGENT_FIELDS = frozenset(
+    {
+        "allowed_hosts",
+        "bound_connection_ids",
+        "child_agents",
+        "configuration",
+        "engine_id",
+        "engine_settings",
+        "engine_version",
+        "examples",
+        "input_schema",
+        "installation_id",
+        "knowledge_mode",
+        "knowledge_set_id",
+        "limits",
+        "long_lived",
+        "memory",
+        "model",
+        "output_schema",
+        "runner_labels",
+        "summary_only",
+        "tools",
+    }
+)
+
+
+def test_the_definition_names_only_fields_the_pinned_boxs_kernel_knows() -> None:
+    """A version recorded on a release generation still makes a file today's box can read."""
+    agent = frozen_agent().model_copy(update={"release_generation": "sha256:" + "a" * 64})
+    document = json.loads(spec(frozen=agent).engine_spec_document())
+    assert set(document["definition"]) <= BOX_KERNEL_FROZEN_AGENT_FIELDS
+    assert "release_generation" not in document["definition"]
