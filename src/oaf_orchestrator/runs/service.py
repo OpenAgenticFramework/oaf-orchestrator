@@ -629,6 +629,13 @@ def error(code: str, **details: object) -> ApiError:
     return ApiError(code, status=ERROR_CODES[code], details=dict(details))
 
 
+def _no_current_generation(refused: ApiError) -> bool:
+    """Whether M05's refusal means *no generation is recorded* rather than *could not answer*."""
+    if refused.status == 404:
+        return True
+    return refused.code == "platform.unavailable" and refused.status == 503
+
+
 class RunService:
     """``Runs``, ``RunEvents`` and ``BoxReports``, over this module's own schema."""
 
@@ -1248,15 +1255,24 @@ class RunService:
         return generation, [event]
 
     async def _current_generation(self, ctx: TenantContext) -> str | None:
-        """M05's current generation, or ``None`` when the api records none or cannot be asked
-        (an api from before OpenAgenticFramework#33, or no M05 wired)."""
+        """M05's current generation, or ``None`` when the api records none.
+
+        Exactly two answers mean *none*: ``platform.unavailable`` with status 503, which is how
+        the contract says no generation is recorded (``current_release_generation``), and a 404,
+        which is an api from before OpenAgenticFramework#33 that serves no such route. Any other
+        failure is raised, so the start fails and is retried, and no run is queued with ``NULL``
+        because M05 could not be asked.
+        """
         if self._generations is None:
             return None
         try:
             return (await self._generations.current_release_generation(ctx)).generation
         except ApiError as refused:
+            if not _no_current_generation(refused):
+                raise
             logger.warning(
-                "no current release generation (%s); the run resolves from the descriptor file",
+                "no current release generation (%s %s); the run resolves from the descriptor file",
+                refused.status,
                 refused.code,
             )
             return None

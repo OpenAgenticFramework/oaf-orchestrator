@@ -946,6 +946,8 @@ class StubGenerations:
     stored: dict[str, ReleaseGeneration] = field(default_factory=dict)
     current: str | None = None
     current_asked: int = 0
+    #: Raised by ``current_release_generation`` instead of answering: M05 failing to answer.
+    failure: ApiError | None = None
 
     def record(self, generation: str, image: str, *, current: bool = True) -> ReleaseGeneration:
         stored = ReleaseGeneration(
@@ -963,6 +965,8 @@ class StubGenerations:
 
     async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
         self.current_asked += 1
+        if self.failure is not None:
+            raise self.failure
         if self.current is None:
             raise ApiError("platform.unavailable", status=503, details={"operation": "m05"})
         return self.stored[self.current]

@@ -14,6 +14,9 @@ real database.
 * ``generations_in_use`` names a live run's generation and not an ended one's.
 """
 
+import pytest
+from oaf_kernel.errors import ApiError
+
 from tests.db.support import AGENT_ID, start_request, wiring
 from tests.db.test_reaper import event_types
 from tests.dbfixtures import Rows
@@ -103,3 +106,47 @@ async def test_generations_in_use_names_a_waiting_runs_generation_and_not_a_fini
     await kit.service.start_run(caller.context(), start_request(key="idem-gen-waiting"))
 
     assert await kit.service.generations_in_use() == [NEW]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ApiError("platform.internal", status=500),
+        ApiError("platform.timeout", status=504),
+        ApiError("auth.forbidden", status=403),
+    ],
+    ids=lambda e: e.code,
+)
+async def test_a_failure_to_read_the_current_generation_fails_the_start_and_queues_nothing(
+    app_engine, worker_engine, rows: Rows, mint: str, su, failure: ApiError
+) -> None:
+    """M05 that could not answer is not M05 that records no generation: queuing the run with
+    ``NULL`` would resolve its engine from the file, a silent wrong answer."""
+    caller = rows.credential("session")
+    kit = wiring(app_engine, worker_engine)
+    kit.generations.record(OLD, OLD_GENERATION_IMAGE)
+    kit.generations.failure = failure
+    before = su.execute("SELECT count(*) FROM m09_orchestrator.runs").fetchone()
+
+    with pytest.raises(ApiError) as refused:
+        await kit.service.start_run(caller.context(), start_request(key="idem-gen-down"))
+
+    assert refused.value.code == failure.code
+    assert su.execute("SELECT count(*) FROM m09_orchestrator.runs").fetchone() == before
+
+    kit.generations.failure = None  # the retry, once M05 answers
+    run = await kit.service.start_run(caller.context(), start_request(key="idem-gen-down"))
+    assert (await kit.service.get_run_pins(caller.context(), run.id)).release_generation == OLD
+
+
+async def test_an_api_with_no_generation_route_starts_the_run_as_before(
+    app_engine, worker_engine, rows: Rows, mint: str, su
+) -> None:
+    """A 404 is an api from before OpenAgenticFramework#33: no generation, today's behaviour."""
+    caller = rows.credential("session")
+    kit = wiring(app_engine, worker_engine)
+    kit.generations.failure = ApiError("request.not_found", status=404)
+
+    run = await kit.service.start_run(caller.context(), start_request())
+
+    assert (await kit.service.get_run_pins(caller.context(), run.id)).release_generation is None
