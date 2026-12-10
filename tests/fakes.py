@@ -968,7 +968,7 @@ class StubGenerations:
         if self.failure is not None:
             raise self.failure
         if self.current is None:
-            raise ApiError("platform.unavailable", status=503, details={"operation": "m05"})
+            raise ApiError("release.no_current_generation", status=404)
         return self.stored[self.current]
 
     async def get_release_generation(

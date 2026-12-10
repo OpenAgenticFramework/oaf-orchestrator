@@ -630,10 +630,12 @@ def error(code: str, **details: object) -> ApiError:
 
 
 def _no_current_generation(refused: ApiError) -> bool:
-    """Whether M05's refusal means *no generation is recorded* rather than *could not answer*."""
-    if refused.status == 404:
-        return True
-    return refused.code == "platform.unavailable" and refused.status == 503
+    """Whether M05's refusal means *no generation is recorded* rather than *could not answer*.
+
+    ``release.no_current_generation`` says so (oaf-kernel#31). Any other 404 is an api from before
+    OpenAgenticFramework#33, which has no generation route. ``platform.unavailable`` is M05 not
+    answering, so it fails the start like any other error: the caller tries again."""
+    return refused.code == "release.no_current_generation" or refused.status == 404
 
 
 class RunService:
