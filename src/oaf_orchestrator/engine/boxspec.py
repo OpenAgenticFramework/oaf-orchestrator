@@ -153,7 +153,10 @@ def engine_spec(
         *connection_routes,
     ]
     document: dict[str, Any] = {
-        "definition": frozen.model_dump(mode="json"),
+        # Without the release generation (OpenAgenticFramework#34): the box has no use for it,
+        # since the runner admits its image by the run's generation, and a box built on an
+        # earlier kernel refuses a run spec that names a field its model does not know.
+        "definition": frozen.model_dump(mode="json", exclude={"release_generation"}),
         "run_id": run_id,
         "task_input": dict(task_input),
         "routes": [route.model_dump(mode="json", exclude_none=True) for route in all_routes],
