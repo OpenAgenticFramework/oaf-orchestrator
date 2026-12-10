@@ -114,6 +114,8 @@ async def test_generations_in_use_names_a_waiting_runs_generation_and_not_a_fini
         ApiError("platform.internal", status=500),
         ApiError("platform.timeout", status=504),
         ApiError("auth.forbidden", status=403),
+        # oaf-kernel#31: a 503 is M05 not answering, no longer "nothing recorded".
+        ApiError("platform.unavailable", status=503),
     ],
     ids=lambda e: e.code,
 )
