@@ -548,7 +548,7 @@ def _terminal_payload(active: ActiveRun, status: RunStatus, reason: str | None) 
     if status == "failed" and active.failed_step is not None:
         # M09 *On-error*: ``stop`` fails the run naming the step.
         payload["step_id"] = active.failed_step
-    if status == "failed" and reason == _NOT_ASSIGNED and active.refusal_details:
+    if status == "failed" and reason in _SHOWN_DETAILS and active.refusal_details:
         payload["details"] = dict(active.refusal_details)
     return payload
 
@@ -563,14 +563,28 @@ _NOT_ASSIGNED = "connection.not_assigned"
 _NOT_ASSIGNED_SHOWN = ("connection_id", "connection_name", "target_kind", "target_id")
 
 
+#: M10's refusal of a box whose admitted image the host does not hold and could not pull (a pruned
+#: cache, or a restore onto a new host): ``box.start_failed`` with ``reason: image_unavailable``
+#: and the image, so the failed run names what the host could not fetch.
+_START_FAILED = "box.start_failed"
+_IMAGE_UNAVAILABLE_SHOWN = ("reason", "image")
+
+#: The refusals whose details a failed run records, and the keys it records of each.
+_SHOWN_DETAILS = {_NOT_ASSIGNED: _NOT_ASSIGNED_SHOWN, _START_FAILED: _IMAGE_UNAVAILABLE_SHOWN}
+
+
 def _refusal_details(refused: ApiError) -> dict[str, str] | None:
     """The details the run's end records for a refused start, or ``None``: the listed keys of this
     one refusal, when they are plain text. Every other refusal is recorded by its code alone, and
-    nothing M05 may add is copied."""
-    if refused.code != _NOT_ASSIGNED:
+    nothing a callee may add is copied. A ``box.start_failed`` is recorded with details only when
+    it says ``image_unavailable``; any other start failure stays its code alone."""
+    keys = _SHOWN_DETAILS.get(refused.code)
+    if keys is None:
         return None
     details = refused.details or {}
-    shown = {k: details[k] for k in _NOT_ASSIGNED_SHOWN if isinstance(details.get(k), str)}
+    if refused.code == _START_FAILED and details.get("reason") != "image_unavailable":
+        return None
+    shown = {k: details[k] for k in keys if isinstance(details.get(k), str)}
     return shown or None
 
 
