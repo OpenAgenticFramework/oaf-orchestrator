@@ -31,6 +31,7 @@ from tests.fakes import (
     SnapshotStore,
     StubAgents,
     StubAssistant,
+    StubGenerations,
     StubWorkflows,
     descriptor,
     fake_runner,
@@ -86,6 +87,7 @@ class Wiring:
     workflows: StubWorkflows
     notifications: RecordingNotifications
     assistant: StubAssistant
+    generations: StubGenerations
 
 
 def wiring(
@@ -128,6 +130,7 @@ def wiring(
     workflows = StubWorkflows(log=log)
     notifications = RecordingNotifications()
     assistant = StubAssistant(log=log)
+    generations = StubGenerations()
     wired = Wiring(
         log=log,
         identity=identity,
@@ -149,6 +152,7 @@ def wiring(
             assistant=assistant,
             runner=runner,
             box_broker_url=BOX_BROKER_URL,
+            generations=generations,
         ),
         worker=RunWorker(
             engine=worker_engine,
@@ -176,10 +180,12 @@ def wiring(
             notifications=notifications,
             ingestion_image=ingestion_image,
             assistant=assistant,
+            generations=generations,
         ),
         workflows=workflows,
         notifications=notifications,
         assistant=assistant,
+        generations=generations,
     )
     # The fake runner checks a box's packages against M09's get_run_pins, as the real one does
     # (oaf-kernel#185): this service's answer, so a claim mounts only what the run pins.
