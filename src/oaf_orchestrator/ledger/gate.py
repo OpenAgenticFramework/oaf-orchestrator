@@ -43,7 +43,8 @@ about the node's own connection and no other, which must still fit the tool. Acc
 the run waited is ``rejected``, never a stale yes. Nothing runs on a guess.
 """
 
-from collections.abc import Iterable, Mapping
+import asyncio
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 
@@ -437,6 +438,10 @@ QUESTION_TOOLS = frozenset({"connections.request_setup"})
 SAFE_AFTER_UNTRUSTED_TOOLS = EXEMPTABLE_TOOLS
 
 
+#: How many ``describe_tool`` calls one run_tools keeps in flight (oaf-orchestrator#21).
+DESCRIBE_CONCURRENCY = 8
+
+
 class ToolResolver:
     """Reads a run's pinned tools from the platform's own record (module docstring)."""
 
@@ -526,6 +531,9 @@ class ToolResolver:
             # new draft). Read by one strict validator, which fails closed; the workspace setting
             # is read first, so a call it waives is attributed to it.
             build = build_facts_of(definition)
+            # Decided per pin first, then described all at once (oaf-orchestrator#21): this runs
+            # at every tool call, and asking M05 about ~40 pins one after another cost ~2.5 s.
+            jobs: list[tuple[str, PinnedAgentTool, str | None, str | None]] = []
             for pin in definition.tool_pins:
                 by: str | None
                 why: str | None
@@ -537,15 +545,12 @@ class ToolResolver:
                     by = why = None
                 if by is not None:
                     waived = PinnedAgentTool(pin=pin, approval_off=True, safe_after_untrusted=True)
-                    resolved = await self._resolve(ctx, waived)
-                    if resolved.known:
-                        resolved = replace(resolved, waived_by=by, waived_as=why)
-                    pins[_pin_key(pin)] = resolved
+                    jobs.append((_pin_key(pin), waived, by, why))
                     continue
                 if pin.tool_id in QUESTION_TOOLS:
                     # Nobody's setting: not marked as waived. An unknown tool still asks.
                     asks = PinnedAgentTool(pin=pin, approval_off=True, safe_after_untrusted=True)
-                    pins[_pin_key(pin)] = await self._resolve(ctx, asks)
+                    jobs.append((_pin_key(pin), asks, None, None))
                     continue
                 setting = settings.get(pin.tool_id) if pin.tool_id in EXEMPTABLE_TOOLS else None
                 # **`is True`, not truthiness.** `approval_off="false"` or `"0"` is a non-empty
@@ -559,7 +564,12 @@ class ToolResolver:
                     approval_off=getattr(setting, "approval_off", None) is True,
                     safe_after_untrusted=safe_after_untrusted,
                 )
-                pins[_pin_key(pin)] = await self._resolve(ctx, use)
+                jobs.append((_pin_key(pin), use, None, None))
+            described = await self._resolve_all(ctx, [use for _, use, _, _ in jobs])
+            for (key, _, by, why), resolved in zip(jobs, described, strict=True):
+                if by is not None and resolved.known:
+                    resolved = replace(resolved, waived_by=by, waived_as=why)
+                pins[key] = resolved
             change = change_facts_of(definition)
             facts = AssistantFacts(
                 waiver_targets=None if waiver is None else frozenset(waiver.targets),
@@ -590,9 +600,9 @@ class ToolResolver:
             raise ApiError(
                 "platform.unavailable", status=503, details={"definition_kind": definition_kind}
             )
-        by_pin: dict[str, ResolvedTool] = {}
-        for use in frozen.tools:
-            by_pin[_pin_key(use.pin)] = await self._resolve(ctx, use)
+        uses = list(frozen.tools)
+        described = await self._resolve_all(ctx, uses)
+        by_pin = {_pin_key(use.pin): r for use, r in zip(uses, described, strict=True)}
         return RunTools(by_pin=by_pin, bound_connection_ids=frozen.bound_connection_ids)
 
     async def _by_node(self, ctx: TenantContext, run_id: str) -> dict[str, NodeTool]:
@@ -716,6 +726,21 @@ class ToolResolver:
             test_snapshot_id=row.test_snapshot_id,
         )
         return True, await read_definition(self._agents, ctx, definition), "agent"
+
+    async def _resolve_all(
+        self, ctx: TenantContext, uses: Sequence[PinnedAgentTool]
+    ) -> list[ResolvedTool]:
+        """``_resolve`` for every use, at most ``DESCRIBE_CONCURRENCY`` at a time, in the given
+        order. The same calls and the same fail-closed answers as one at a time; only the waiting
+        overlaps. A failure ``_resolve`` does not turn into ``unknown`` is raised as itself (not
+        wrapped in a group), as it was when the first such failure stopped the loop."""
+        limit = asyncio.Semaphore(DESCRIBE_CONCURRENCY)
+
+        async def one(use: PinnedAgentTool) -> ResolvedTool:
+            async with limit:
+                return await self._resolve(ctx, use)
+
+        return list(await asyncio.gather(*(one(use) for use in uses)))
 
     async def _resolve(self, ctx: TenantContext, use: PinnedAgentTool) -> ResolvedTool:
         pseudo = declared(use.pin)
