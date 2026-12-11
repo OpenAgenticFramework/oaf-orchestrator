@@ -23,9 +23,11 @@ the box:
 
 **A tool M05 cannot describe fails closed** (``ResolvedTool.known`` false): every write/act call
 of it waits for a person whatever its settings say, nothing of it is reconciled or keyed, and its
-results count as outside text. The production client reads ``describe_tool`` from M05's internal
-listener (``clients.py``, oaf-engines#30); any refusal there, or an M05 that cannot be reached,
-is that same fail-closed answer.
+results count as outside text. The production client reads the run's pins from M05's internal
+listener in one ``describe_tools`` call (``clients.py``), each pin answered as ``describe_tool``
+would answer it (oaf-engines#30); a pin M05 refuses, a call that fails, or an M05 that cannot be
+reached is that same fail-closed answer, for the one pin or for all of them. Nothing is cached:
+every pass asks again, so a tool setting turned off reaches the very next call.
 
 **Outside** (``ResolvedTool.outside``): the descriptor names a connection kind or hosts (M05
 ``ToolResult.untrusted``), or the tool is one of the static catalogue's
@@ -43,7 +45,6 @@ about the node's own connection and no other, which must still fit the tool. Acc
 the run waited is ``rejected``, never a stale yes. Nothing runs on a guess.
 """
 
-import asyncio
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
@@ -53,6 +54,7 @@ from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import Target, TargetRef
 from oaf_kernel.contracts.m05_tools import (
     UNTRUSTED_RESULT_TOOLS,
+    DescribedTool,
     ToolDescriptor,
     ToolRef,
     ToolUseSetting,
@@ -438,10 +440,6 @@ QUESTION_TOOLS = frozenset({"connections.request_setup"})
 SAFE_AFTER_UNTRUSTED_TOOLS = EXEMPTABLE_TOOLS
 
 
-#: How many ``describe_tool`` calls one run_tools keeps in flight (oaf-orchestrator#21).
-DESCRIBE_CONCURRENCY = 8
-
-
 class ToolResolver:
     """Reads a run's pinned tools from the platform's own record (module docstring)."""
 
@@ -531,8 +529,9 @@ class ToolResolver:
             # new draft). Read by one strict validator, which fails closed; the workspace setting
             # is read first, so a call it waives is attributed to it.
             build = build_facts_of(definition)
-            # Decided per pin first, then described all at once (oaf-orchestrator#21): this runs
-            # at every tool call, and asking M05 about ~40 pins one after another cost ~2.5 s.
+            # Decided per pin first, then described in one call: this runs at every tool call,
+            # and asking M05 about ~40 pins one after another cost ~2.5 s (oaf-orchestrator#21),
+            # eight at a time still ~1.35 s, the listener being the bottleneck.
             jobs: list[tuple[str, PinnedAgentTool, str | None, str | None]] = []
             for pin in definition.tool_pins:
                 by: str | None
@@ -619,7 +618,8 @@ class ToolResolver:
                 "platform.unavailable", status=503, details={"operation": "m08"}
             ) from None
         found: dict[str, NodeTool] = {}
-        described: dict[str, ResolvedTool] = {}
+        nodes: list[tuple[str, ToolPin, PinnedAgentTool]] = []
+        first: dict[str, PinnedAgentTool] = {}
         for node in graph.nodes:
             pin = graph.tool_pin(node.id)
             if pin is None:
@@ -631,11 +631,16 @@ class ToolResolver:
                 approval_off=node.settings.get("approval_off") is True,
                 safe_after_untrusted=node.settings.get("safe_after_untrusted") is True,
             )
-            key = _pin_key(pin)
-            if key not in described:
-                described[key] = await self._resolve(ctx, use)
-            tool = described[key]
-            connection = graph.connection_of(node.id)
+            nodes.append((node.id, pin, use))
+            first.setdefault(_pin_key(pin), use)
+        # Each pin described once, all in one call, with the settings of the first node naming it.
+        keys = list(first)
+        described = dict(
+            zip(keys, await self._resolve_all(ctx, [first[k] for k in keys]), strict=True)
+        )
+        for node_id, pin, use in nodes:
+            tool = described[_pin_key(pin)]
+            connection = graph.connection_of(node_id)
             if tool.known:
                 # This node's settings, not those of the node the tool was first described for.
                 # A tool nobody could describe keeps the most guarded reading of both.
@@ -644,7 +649,7 @@ class ToolResolver:
                     approval_off=use.approval_off,
                     safe_after_untrusted=use.safe_after_untrusted,
                 )
-            found[node.id] = NodeTool(
+            found[node_id] = NodeTool(
                 pin=pin,
                 tool=replace(
                     tool,
@@ -730,40 +735,56 @@ class ToolResolver:
     async def _resolve_all(
         self, ctx: TenantContext, uses: Sequence[PinnedAgentTool]
     ) -> list[ResolvedTool]:
-        """``_resolve`` for every use, at most ``DESCRIBE_CONCURRENCY`` at a time, in the given
-        order. The same calls and the same fail-closed answers as one at a time; only the waiting
-        overlaps. A failure ``_resolve`` does not turn into ``unknown`` is raised as itself (not
-        wrapped in a group), as it was when the first such failure stopped the loop."""
-        limit = asyncio.Semaphore(DESCRIBE_CONCURRENCY)
+        """Every use resolved, in the given order, with **one** M05 call for all the pins it
+        describes (``describe_tools``). Each pin is answered as ``describe_tool`` would answer it,
+        so the answers are the ones asking pin by pin gave: a pin M05 refuses is ``unknown``, and
+        so is one whose descriptor is another version of the tool. A refused call, or an answer
+        that does not match the refs one for one, makes **every** pin it was asked for
+        ``unknown``: nothing it said may loosen the gate (module docstring). A failure that is not
+        an ``ApiError`` is raised as itself, as it was when each pin was asked alone."""
+        resolved: list[ResolvedTool | None] = []
+        asked: list[int] = []
+        for i, use in enumerate(uses):
+            pseudo = declared(use.pin)
+            if pseudo is not None:
+                # M9's own declaration, with the agent's settings for it (they default to "ask").
+                resolved.append(
+                    replace(
+                        from_pseudo(pseudo),
+                        approval_off=use.approval_off,
+                        safe_after_untrusted=use.safe_after_untrusted,
+                    )
+                )
+            elif self._tools is None:
+                resolved.append(unknown(use))
+            else:
+                resolved.append(None)
+                asked.append(i)
+        if asked and self._tools is not None:
+            refs = [
+                ToolRef(tool_id=uses[i].pin.tool_id, schema_version=uses[i].pin.schema_version)
+                for i in asked
+            ]
+            try:
+                answers: list[DescribedTool] | None = await self._tools.describe_tools(ctx, refs)
+            except ApiError:
+                # M05 refused or is unreachable: no descriptor for any pin (module docstring).
+                answers = None
+            if answers is None or len(answers) != len(asked):
+                for i in asked:
+                    resolved[i] = unknown(uses[i])
+            else:
+                for i, answer in zip(asked, answers, strict=True):
+                    resolved[i] = _described(answer.descriptor, uses[i])
+        return [r if r is not None else unknown(u) for r, u in zip(resolved, uses, strict=True)]
 
-        async def one(use: PinnedAgentTool) -> ResolvedTool:
-            async with limit:
-                return await self._resolve(ctx, use)
 
-        return list(await asyncio.gather(*(one(use) for use in uses)))
-
-    async def _resolve(self, ctx: TenantContext, use: PinnedAgentTool) -> ResolvedTool:
-        pseudo = declared(use.pin)
-        if pseudo is not None:
-            # M9's own declaration, with the agent's settings for it (they default to "ask").
-            return replace(
-                from_pseudo(pseudo),
-                approval_off=use.approval_off,
-                safe_after_untrusted=use.safe_after_untrusted,
-            )
-        if self._tools is None:
-            return unknown(use)
-        ref = ToolRef(tool_id=use.pin.tool_id, schema_version=use.pin.schema_version)
-        try:
-            descriptor = await self._tools.describe_tool(ctx, ref)
-        except ApiError:
-            # M05 refused or is unreachable: no descriptor, so nothing it would have said may
-            # loosen the gate (module docstring).
-            return unknown(use)
-        if not same_tool(descriptor, use.pin):
-            # An answer for another version of the tool than the one pinned decides nothing.
-            return unknown(use)
-        return from_descriptor(descriptor, use)
+def _described(descriptor: ToolDescriptor | None, use: PinnedAgentTool) -> ResolvedTool:
+    """One pin from M05's answer for it: ``unknown`` for no descriptor (M05 refused the pin), or
+    for an answer about another version of the tool than the one pinned, which decides nothing."""
+    if descriptor is None or not same_tool(descriptor, use.pin):
+        return unknown(use)
+    return from_descriptor(descriptor, use)
 
 
 def same_tool(descriptor: ToolDescriptor, pin: ToolPin) -> bool:

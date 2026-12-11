@@ -22,6 +22,7 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueApprovalViewRequest,
     CatalogueImportView,
     ConnectionInfo,
+    DescribedTool,
     ReleaseGeneration,
     RouteSpec,
     ToolDescriptor,
@@ -239,6 +240,14 @@ class Tools(Protocol):
     async def describe_tool(self, ctx: TenantContext, ref: ToolRef) -> ToolDescriptor:
         """A pinned tool's descriptor (P3-5d): its effect, idempotency key, reconcile operation,
         connection kind and hosts -- what the one approval gate and the untrusted marking read."""
+        ...
+
+    async def describe_tools(
+        self, ctx: TenantContext, refs: Sequence[ToolRef]
+    ) -> list[DescribedTool]:
+        """``describe_tool`` for each ref in one call, one answer per ref in the order given: the
+        descriptor, or the code M05 refused that ref with. What the gate reads at every tool call;
+        a failure of the whole call is raised, and the gate reads every pin as unknown."""
         ...
 
 

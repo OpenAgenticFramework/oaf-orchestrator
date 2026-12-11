@@ -48,10 +48,13 @@ from oaf_kernel.contracts.m04_providers import (
     RunSpend,
 )
 from oaf_kernel.contracts.m05_tools import (
+    MAX_DESCRIBE_TOOLS,
     CatalogueApprovalViewRequest,
     CatalogueImportView,
     ConnectionInfo,
     CurrentReleaseGenerationQuery,
+    DescribedTool,
+    DescribeToolsRequest,
     GetConnection,
     GetReleaseGeneration,
     ReleaseGeneration,
@@ -111,6 +114,7 @@ from oaf_kernel.contracts.m15_assistant import (
     GetAssistantDefinitionRequest,
 )
 from oaf_kernel.db import bind_credential
+from oaf_kernel.errors import ApiError
 from oaf_kernel.internal import idempotency_key, internal_client
 
 from oaf_orchestrator.settings import Settings
@@ -367,6 +371,23 @@ class ToolsClient:
         (``ledger/gate.py``): every write/act call of that tool waits for a person."""
         with bind_credential(ctx):
             return await self._client.describe_tool(ref)
+
+    async def describe_tools(
+        self, ctx: TenantContext, refs: Sequence[ToolRef]
+    ) -> list[DescribedTool]:
+        """``ToolsInternalV1.describe_tools`` under the run's credential: one call per
+        ``MAX_DESCRIBE_TOOLS`` refs, one answer per ref in order. An answer that does not carry
+        exactly one entry per ref asked is ``platform.internal``: which entry belongs to which
+        ref cannot be told, so none of them is used and the gate reads every pin as unknown."""
+        answers: list[DescribedTool] = []
+        with bind_credential(ctx):
+            for start in range(0, len(refs), MAX_DESCRIBE_TOOLS):
+                part = list(refs[start : start + MAX_DESCRIBE_TOOLS])
+                answer = await self._client.describe_tools(DescribeToolsRequest(refs=part))
+                if len(answer.results) != len(part):
+                    raise ApiError("platform.internal", status=500)
+                answers.extend(answer.results)
+        return answers
 
     async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
         """``ToolsInternalV1.current_release_generation`` (OpenAgenticFramework#33) under the

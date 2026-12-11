@@ -23,7 +23,10 @@ from oaf_kernel.contracts.m01_identity import IdentityInternalV1, RunScope, Targ
 from oaf_kernel.contracts.m04_providers import ProvidersInternalV1
 from oaf_kernel.contracts.m05_tools import (
     GITHUB_TOKEN,
+    MAX_DESCRIBE_TOOLS,
     ConnectionInfo,
+    DescribedTool,
+    DescribedTools,
     ToolDescriptor,
     ToolRef,
     ToolsInternalV1,
@@ -385,7 +388,9 @@ async def test_the_gate_reads_approval_off_through_the_production_client(
             "source": "builtin",
         }
     )
-    wire = _Wire(described.model_dump(mode="json"))
+    wire = _Wire(
+        DescribedTools(results=[DescribedTool(descriptor=described)]).model_dump(mode="json")
+    )
     resolver = ToolResolver(engine=None, tools=ToolsClient(wire.client(ToolsInternalV1)))  # type: ignore[arg-type]
     use = PinnedAgentTool(
         pin=ToolPin(
@@ -397,9 +402,83 @@ async def test_the_gate_reads_approval_off_through_the_production_client(
         ),
         approval_off=approval_off,
     )
-    resolved = await resolver._resolve(run_context_for(new_id("run")), use)
+    (resolved,) = await resolver._resolve_all(run_context_for(new_id("run")), [use])
+    assert wire.last.url.path == "/internal/m05/v1/describe_tools"
     assert resolved.known
     assert OneApprovalGate().approval_required(resolved, False) is not approval_off
+
+
+def _described(tool_id: str) -> ToolDescriptor:
+    return ToolDescriptor.model_validate(
+        {
+            "tool_id": tool_id,
+            "name": tool_id,
+            "schema_version": 1,
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "effect": "read",
+            "source": "builtin",
+        }
+    )
+
+
+async def test_describe_tools_sends_every_ref_in_order_under_the_run_credential() -> None:
+    """One call for the run's pins, refs in the order given, under the run's own credential; a
+    refused ref comes back as its own entry."""
+    answer = DescribedTools(
+        results=[
+            DescribedTool(descriptor=_described("files.read")),
+            DescribedTool(error="tool.not_found"),
+        ]
+    )
+    wire = _Wire(answer.model_dump(mode="json"))
+    ctx = run_context_for(new_id("run"), credential_hash=sha256("run-cred"))
+    refs = [
+        ToolRef(tool_id="files.read", schema_version=1),
+        ToolRef(tool_id="no.such", schema_version=1),
+    ]
+    got = await ToolsClient(wire.client(ToolsInternalV1)).describe_tools(ctx, refs)
+    assert got == answer.results
+    assert len(wire.requests) == 1
+    assert wire.last.url.path == "/internal/m05/v1/describe_tools"
+    _forwarded(wire.last, sha256("run-cred"), ctx.tenant_id)
+    assert wire.body() == {"refs": [r.model_dump(mode="json") for r in refs]}
+
+
+async def test_describe_tools_asks_in_parts_past_the_declared_limit() -> None:
+    refs = [
+        ToolRef(tool_id=f"tool.n{i:03d}", schema_version=1) for i in range(MAX_DESCRIBE_TOOLS + 3)
+    ]
+    sent: list[list[str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        asked = [r["tool_id"] for r in json.loads(request.content)["refs"]]
+        sent.append(asked)
+        results = [DescribedTool(descriptor=_described(t)) for t in asked]
+        return httpx.Response(200, json=DescribedTools(results=results).model_dump(mode="json"))
+
+    client = internal_client(
+        ToolsInternalV1,
+        "http://callee",
+        SecretStr(SERVICE_TOKEN),
+        transport=httpx.MockTransport(respond),
+    )
+    got = await ToolsClient(client).describe_tools(run_context_for(new_id("run")), refs)
+    assert [len(part) for part in sent] == [MAX_DESCRIBE_TOOLS, 3]
+    assert [g.descriptor.tool_id for g in got if g.descriptor] == [r.tool_id for r in refs]
+
+
+async def test_describe_tools_refuses_an_answer_that_is_not_one_per_ref() -> None:
+    """Which entry is which ref's cannot be told, so the whole answer is refused and the gate
+    reads every pin as unknown."""
+    answer = DescribedTools(results=[DescribedTool(descriptor=_described("files.read"))])
+    wire = _Wire(answer.model_dump(mode="json"))
+    refs = [ToolRef(tool_id="files.read", schema_version=1)] * 2
+    with pytest.raises(ApiError) as refused:
+        await ToolsClient(wire.client(ToolsInternalV1)).describe_tools(
+            run_context_for(new_id("run")), refs
+        )
+    assert refused.value.code == "platform.internal"
 
 
 # --- M10 ------------------------------------------------------------------------------------

@@ -7,11 +7,12 @@ nothing else became exempt with it. No database: the resolver's read of the run 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from oaf_kernel.contracts.m05_tools import ToolDescriptor, ToolRef
+from oaf_kernel.contracts.m05_tools import DescribedTool, ToolDescriptor, ToolRef
 from oaf_kernel.contracts.m09_orchestrator import ToolPin
 from oaf_kernel.contracts.m15_assistant import ASSISTANT_PACKAGE, ASSISTANT_TOOLS
 from oaf_kernel.errors import ApiError
@@ -24,6 +25,7 @@ from oaf_orchestrator.ledger.gate import (
     OneApprovalGate,
     ToolResolver,
 )
+from tests.describe import each
 
 pytestmark = pytest.mark.anyio
 
@@ -67,10 +69,16 @@ class _Tools:
             output_schema={"type": "object"},
         )
 
+    async def describe_tools(self, ctx: Any, refs: Sequence[ToolRef]) -> list[DescribedTool]:
+        return await each(self.describe_tool, ctx, refs)
+
 
 class _Refuses:
     async def describe_tool(self, ctx: Any, ref: ToolRef) -> ToolDescriptor:
         raise ApiError("tool.not_found", status=404)
+
+    async def describe_tools(self, ctx: Any, refs: Sequence[ToolRef]) -> list[DescribedTool]:
+        return await each(self.describe_tool, ctx, refs)
 
 
 class _M15:

@@ -9,13 +9,22 @@ is written out, every read is checked against the **run's own recorded scope and
 decides it, and every free-text field M9 must not copy carries a planted secret.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from oaf_kernel.context import TenantContext
-from oaf_kernel.contracts.m05_tools import ConnectionInfo, RouteSpec, ToolDescriptor, ToolRef
+from oaf_kernel.contracts.m05_tools import (
+    ConnectionInfo,
+    DescribedTool,
+    RouteSpec,
+    ToolDescriptor,
+    ToolRef,
+)
 from oaf_kernel.contracts.m09_orchestrator import ToolPin
 from oaf_kernel.errors import ApiError
+
+from tests.describe import each
 
 SECRET = "planted-K7-credential-value"
 CONN_A = "conn_" + "a" * 32
@@ -127,6 +136,15 @@ class M05Tables:
         if found is None:
             raise ApiError("tool.not_found", status=404)
         return found
+
+    async def describe_tools(
+        self, ctx: TenantContext, refs: Sequence[ToolRef]
+    ) -> list[DescribedTool]:
+        """``describe_tool`` for each ref, as M05's listener answers the batch; ``failing`` on
+        ``describe_tools`` fails the whole call."""
+        if "describe_tools" in self.failing:
+            raise self.failing["describe_tools"]
+        return await each(self.describe_tool, ctx, refs)
 
     async def get_connection(self, ctx: TenantContext, connection_id: str) -> ConnectionInfo:
         self._admit(ctx, "get_connection", connection_id)
