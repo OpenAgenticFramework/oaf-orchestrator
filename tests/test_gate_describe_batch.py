@@ -70,6 +70,8 @@ class _Tools:
         self.batches: list[list[str]] = []
         self.fail: Exception | None = None
         self.drop_last = False
+        self.swap: tuple[int, int] | None = None
+        self.substitute: dict[int, str] = {}
 
     async def describe_tool(self, ctx: Any, ref: ToolRef) -> ToolDescriptor:
         if ref.tool_id in self.refused:
@@ -97,6 +99,12 @@ class _Tools:
                 answers.append(DescribedTool(descriptor=await self.describe_tool(None, ref)))
             except ApiError as refused:
                 answers.append(DescribedTool(error=refused.code))
+        if self.swap is not None:
+            a, b = self.swap
+            answers[a], answers[b] = answers[b], answers[a]
+        for position, tool_id in self.substitute.items():
+            ref = ToolRef(tool_id=tool_id, schema_version=1)
+            answers[position] = DescribedTool(descriptor=await self.describe_tool(None, ref))
         return answers[:-1] if self.drop_last else answers
 
 
@@ -218,3 +226,32 @@ async def test_nothing_is_kept_between_passes() -> None:
     assert first.find(_pin("tool.n00")).effect == "read"  # type: ignore[union-attr]
     assert second.find(_pin("tool.n00")).effect == "write_act"  # type: ignore[union-attr]
     assert second.find(_pin("tool.n01")).known is False  # type: ignore[union-attr]
+
+
+async def test_a_reordered_answer_leaves_the_swapped_pins_unknown_and_says_where(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each entry is bound to the ref asked at its position: two answers swapped are two
+    descriptors of the wrong tool, so both pins are unknown and the rest are still known."""
+    tools = _Tools()
+    tools.swap = (2, 5)
+    with caplog.at_level("WARNING", logger="oaf_orchestrator.ledger.gate"):
+        found = await _agent(tools, IDS).run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    unknown_ids = {i for i in IDS if not found.find(_pin(i)).known}  # type: ignore[union-attr]
+    assert unknown_ids == {IDS[2], IDS[5]}
+    said = [r.getMessage() for r in caplog.records]
+    assert said == [
+        "describe_tools answer 2 is not the pin asked at that position",
+        "describe_tools answer 5 is not the pin asked at that position",
+    ]
+
+
+async def test_a_substituted_answer_does_not_describe_the_pin_asked() -> None:
+    """An entry that describes another tool, even a real and known one, is not this pin's."""
+    tools = _Tools()
+    tools.substitute = {7: IDS[0]}
+    found = await _agent(tools, IDS).run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    assert found.find(_pin(IDS[7])) == unknown(_use(IDS[7]))
+    assert all(found.find(_pin(i)).known for i in IDS if i != IDS[7])  # type: ignore[union-attr]

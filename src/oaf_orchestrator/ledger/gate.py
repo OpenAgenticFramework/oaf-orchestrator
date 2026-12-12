@@ -45,6 +45,7 @@ about the node's own connection and no other, which must still fit the tool. Acc
 the run waited is ``rejected``, never a stale yes. Nothing runs on a guess.
 """
 
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
@@ -440,6 +441,9 @@ QUESTION_TOOLS = frozenset({"connections.request_setup"})
 SAFE_AFTER_UNTRUSTED_TOOLS = EXEMPTABLE_TOOLS
 
 
+logger = logging.getLogger(__name__)
+
+
 class ToolResolver:
     """Reads a run's pinned tools from the platform's own record (module docstring)."""
 
@@ -774,8 +778,17 @@ class ToolResolver:
                 for i in asked:
                     resolved[i] = unknown(uses[i])
             else:
-                for i, answer in zip(asked, answers, strict=True):
-                    resolved[i] = _described(answer.descriptor, uses[i])
+                for position, (i, answer) in enumerate(zip(asked, answers, strict=True)):
+                    descriptor = answer.descriptor
+                    if descriptor is not None and not same_tool(descriptor, uses[i].pin):
+                        # Bound to its request by position: an entry naming any other tool,
+                        # schema version, package, version or digest than the ref asked there
+                        # (reordered, substituted) decides nothing for that pin.
+                        logger.warning(
+                            "describe_tools answer %d is not the pin asked at that position",
+                            position,
+                        )
+                    resolved[i] = _described(descriptor, uses[i])
         return [r if r is not None else unknown(u) for r, u in zip(resolved, uses, strict=True)]
 
 
