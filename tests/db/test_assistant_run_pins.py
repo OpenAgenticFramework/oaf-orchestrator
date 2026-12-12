@@ -24,12 +24,13 @@ fake would have to agree with the schema about `definition_kind`, which is the t
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 import psycopg
 import pytest
 from oaf_kernel.contracts.m04_providers import ModelRef
-from oaf_kernel.contracts.m05_tools import ToolDescriptor, ToolPin, ToolRef
+from oaf_kernel.contracts.m05_tools import DescribedTool, ToolDescriptor, ToolPin, ToolRef
 from oaf_kernel.contracts.m06_agents import AgentLimits
 from oaf_kernel.contracts.m07_engines import MemoryBinding
 from oaf_kernel.contracts.m15_assistant import (
@@ -44,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from oaf_orchestrator.diagnostic.tools import PSEUDO_TOOLS, pin_of
 from oaf_orchestrator.ledger.gate import ToolResolver, _pin_key
+from tests.describe import each
 
 ASSISTANT_LIMITS = AgentLimits()
 ASSISTANT_PROVIDER = ModelRef(provider_id="prv_" + "a" * 32, model_name="a-model")
@@ -94,6 +96,9 @@ class FakeTools:
             input_schema={"type": "object"},
             output_schema={"type": "object"},
         )
+
+    async def describe_tools(self, ctx: Any, refs: Sequence[ToolRef]) -> list[DescribedTool]:
+        return await each(self.describe_tool, ctx, refs)
 
 
 class FakeAssistant:

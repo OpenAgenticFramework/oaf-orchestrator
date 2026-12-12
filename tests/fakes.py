@@ -36,6 +36,7 @@ from oaf_kernel.contracts.m01_identity import CURRENT_OPERATION, RunScope, Targe
 from oaf_kernel.contracts.m04_providers import HeaderInjection, ModelRef, ProviderRoute, RunSpend
 from oaf_kernel.contracts.m05_tools import (
     ConnectionInfo,
+    DescribedTool,
     ReleaseGeneration,
     RouteSpec,
     ToolDescriptor,
@@ -81,6 +82,8 @@ from oaf_kernel.fakes.m06_agents import FakeThreads
 from oaf_kernel.fakes.m10_runner import MAXIMUM_LIMITS, FakeRunner
 from oaf_kernel.ids import new_id
 from oaf_kernel.internal.idempotency import bound_idempotency_key
+
+from tests.describe import each
 
 __all__ = [
     "DIAGNOSTIC_IMAGE",
@@ -752,6 +755,16 @@ class RecordingTools:
         ``tools.add_tool``, else ``tool.not_found``."""
         self.log.add("m05", "describe_tool", f"{ref.tool_id}:{ref.schema_version}")
         return await self.tools.describe_tool(ctx, ref)
+
+    async def describe_tools(
+        self, ctx: TenantContext, refs: Sequence[ToolRef]
+    ) -> list[DescribedTool]:
+        """``M05.describe_tools``: ``describe_tool`` of the kernel fake for each ref, in order, a
+        refusal kept as that ref's code."""
+        self.log.add(
+            "m05", "describe_tools", ",".join(f"{r.tool_id}:{r.schema_version}" for r in refs)
+        )
+        return await each(self.tools.describe_tool, ctx, refs)
 
     async def route_specs(self, ctx: TenantContext, connection_ids: list[str]) -> list[RouteSpec]:
         self.log.add("m05", "route_specs", ",".join(connection_ids))
