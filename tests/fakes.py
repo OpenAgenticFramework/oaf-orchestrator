@@ -325,13 +325,18 @@ def planted_forms(token: str) -> dict[str, str]:
 
 
 def descriptor(
-    *, engine_id: str = "minimal", version: str = "1", can_resume: bool = False
+    *,
+    engine_id: str = "minimal",
+    version: str = "1",
+    can_resume: bool = False,
+    needs_workspace: bool = False,
 ) -> EngineDescriptor:
     return EngineDescriptor(
         engine_id=engine_id,
         version=version,
         image_digest=IMAGE_DIGEST,
         can_resume=can_resume,
+        needs_workspace=needs_workspace,
     )
 
 

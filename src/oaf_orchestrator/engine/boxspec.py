@@ -25,7 +25,8 @@ Two things worth knowing about what it carries:
 * **A git binding** (slice 2, ``oaf_orchestrator.git_binding``). A run whose agent sets ``git``
   adds its connection's two route bindings, the matching box routes, ``workspace_path``, the
   checkout and ``Limits.workspace_mb``; a run without one gets none of them, so its spec is
-  exactly the thin slice's.
+  exactly the thin slice's. The exception is an engine whose descriptor ``needs_workspace`` (the
+  coding engine): it gets an empty ``/w`` and its ``Limits.workspace_mb`` with no binding.
 * **The model calls the run already made** (oaf-kernel#179). ``model_calls_used`` is required:
   every agent box carries M9's count of the run's stored ``run.llm_call.started`` events, ``0``
   for a first box, so M10's broker counts ``max_steps`` per run rather than per box. A caller that
@@ -66,7 +67,7 @@ from oaf_kernel.contracts.m15_assistant import AssistantDefinition
 from pydantic import SecretStr
 
 from oaf_orchestrator.agent_runs.spec_builder import ConnectionRoutes
-from oaf_orchestrator.git_binding import GitBinding
+from oaf_orchestrator.git_binding import WORKSPACE_PATH, GitBinding
 
 __all__ = [
     "ASSISTANT_ENGINE_ID",
@@ -139,13 +140,16 @@ def engine_spec(
     conversation: Sequence[Mapping[str, Any]] = (),
     connection_routes: Sequence[BoxRoute] = (),
     memory_binding: MemoryBinding | None = None,
+    needs_workspace: bool = False,
 ) -> dict[str, Any]:
     """``EngineRunSpec`` without the run token, the broker token and the fencing (S0-1), as plain
     JSON. ``BoxSpec`` validates it as the box will read it.
 
     ``routes`` are the provider routes; a git binding's connection routes follow them, and its
     workspace and checkout are set only when there is one (the keys are absent otherwise, so a
-    run without ``git`` is the same document it was before slice 2).
+    run without ``git`` is the same document it was before slice 2). An engine that
+    ``needs_workspace`` (a coding engine) gets ``workspace_path`` without a checkout when there is
+    no binding: it works in an empty ``/w``.
     """
     all_routes = [
         *routes,
@@ -167,6 +171,8 @@ def engine_spec(
     if git is not None:
         document["workspace_path"] = git.workspace_path
         document["checkout"] = git.checkout.model_dump(mode="json", exclude_none=True)
+    elif needs_workspace:
+        document["workspace_path"] = WORKSPACE_PATH
     if memory_binding is not None:
         # An assistant run's ``assistant_conversation`` (M15's definition): its memory is the
         # conversation's turns, read and written by the engine through M15, never a thread.
@@ -223,8 +229,9 @@ def build_box_spec(
     load in the box.
 
     ``git`` is the run's resolved git binding (``resolve_git_binding``), and ``workspace_mb`` the
-    workspace it asks for; with no binding neither is used, and ``Limits.workspace_mb`` stays
-    ``None``, which is no ``/w`` at all.
+    workspace it asks for; with no binding neither is used and ``Limits.workspace_mb`` stays
+    ``None``, which is no ``/w`` at all, unless the engine's descriptor ``needs_workspace``: then
+    the box gets an empty ``/w`` of ``workspace_mb``.
 
     ``thread_id`` and ``conversation`` are the run's thread and the turns stored at its start
     (``runs.conversation``, already capped); ``BoxSpec`` refuses a conversation over either cap.
@@ -244,6 +251,7 @@ def build_box_spec(
     addresses = addresses or BoxAddresses()
     connections = connections or ConnectionRoutes()
     bindings = provider_routes(route.provider_id for route in routes)
+    workspace = git is not None or descriptor.needs_workspace
     if git is not None:
         bindings.extend(git.bindings)
     bindings.extend(connections.bindings)
@@ -257,7 +265,7 @@ def build_box_spec(
             memory_mb=memory_mb,
             disk_mb=disk_mb,
             run_time_s=run_time_s,
-            workspace_mb=workspace_mb if git is not None else None,
+            workspace_mb=workspace_mb if workspace else None,
         ),
         routes=bindings,
         minted=list(connections.minted),
@@ -282,6 +290,7 @@ def build_box_spec(
             conversation=conversation,
             connection_routes=connections.box_routes,
             memory_binding=memory_binding,
+            needs_workspace=descriptor.needs_workspace,
         ),
     )
 
