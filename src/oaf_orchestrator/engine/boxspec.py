@@ -25,8 +25,9 @@ Two things worth knowing about what it carries:
 * **A git binding** (slice 2, ``oaf_orchestrator.git_binding``). A run whose agent sets ``git``
   adds its connection's two route bindings, the matching box routes, ``workspace_path``, the
   checkout and ``Limits.workspace_mb``; a run without one gets none of them, so its spec is
-  exactly the thin slice's. The exception is an engine whose descriptor ``needs_workspace`` (the
-  coding engine): it gets an empty ``/w`` and its ``Limits.workspace_mb`` with no binding.
+  exactly the thin slice's. The exception is an engine whose descriptor ``needs_workspace`` but not
+  ``needs_git_checkout`` (the coding engine): it gets an empty ``/w`` and its
+  ``Limits.workspace_mb`` with no binding.
 * **The model calls the run already made** (oaf-kernel#179). ``model_calls_used`` is required:
   every agent box carries M9's count of the run's stored ``run.llm_call.started`` events, ``0``
   for a first box, so M10's broker counts ``max_steps`` per run rather than per box. A caller that
@@ -231,7 +232,7 @@ def build_box_spec(
     ``git`` is the run's resolved git binding (``resolve_git_binding``), and ``workspace_mb`` the
     workspace it asks for; with no binding neither is used and ``Limits.workspace_mb`` stays
     ``None``, which is no ``/w`` at all, unless the engine's descriptor ``needs_workspace``: then
-    the box gets an empty ``/w`` of ``workspace_mb``.
+    the box gets an empty ``/w`` of ``workspace_mb``, when it does not also ``needs_git_checkout``.
 
     ``thread_id`` and ``conversation`` are the run's thread and the turns stored at its start
     (``runs.conversation``, already capped); ``BoxSpec`` refuses a conversation over either cap.
@@ -251,7 +252,10 @@ def build_box_spec(
     addresses = addresses or BoxAddresses()
     connections = connections or ConnectionRoutes()
     bindings = provider_routes(route.provider_id for route in routes)
-    workspace = git is not None or descriptor.needs_workspace
+    # A scratch workspace: an engine that needs ``/w`` but no checkout (the coding engine). The
+    # minimal engine declares both, and uses ``/w`` only for a git checkout, so it gets none here.
+    scratch = descriptor.needs_workspace and not descriptor.needs_git_checkout
+    workspace = git is not None or scratch
     if git is not None:
         bindings.extend(git.bindings)
     bindings.extend(connections.bindings)
@@ -290,7 +294,7 @@ def build_box_spec(
             conversation=conversation,
             connection_routes=connections.box_routes,
             memory_binding=memory_binding,
-            needs_workspace=descriptor.needs_workspace,
+            needs_workspace=scratch,
         ),
     )
 

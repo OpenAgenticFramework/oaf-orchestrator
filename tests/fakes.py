@@ -330,6 +330,7 @@ def descriptor(
     version: str = "1",
     can_resume: bool = False,
     needs_workspace: bool = False,
+    needs_git_checkout: bool = False,
 ) -> EngineDescriptor:
     return EngineDescriptor(
         engine_id=engine_id,
@@ -337,6 +338,7 @@ def descriptor(
         image_digest=IMAGE_DIGEST,
         can_resume=can_resume,
         needs_workspace=needs_workspace,
+        needs_git_checkout=needs_git_checkout,
     )
 
 
