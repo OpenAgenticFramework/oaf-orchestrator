@@ -152,6 +152,41 @@ async def test_a_run_without_git_gets_no_workspace_routes_or_checkout() -> None:
     assert tools.log.calls == []
 
 
+async def test_an_engine_that_needs_a_workspace_gets_one_without_git() -> None:
+    """A coding engine (``needs_workspace``) works in ``/w`` when the agent names no repository.
+
+    Before this, ``/w`` came only with a git binding, so the opencode engine failed every run on a
+    real install with ``engine.setting_unsupported`` ("the run has none"). The workspace comes
+    alone: no checkout, no connection route, no M05 call."""
+    tools, _conn = with_connection()
+    run_id = new_id("run")
+    frozen = frozen_agent()
+    git = await bound(tools, run_id, frozen)
+    assert git is None
+    built = box_spec(run_id, frozen, git, descriptor=descriptor(needs_workspace=True))
+    assert built.limits.workspace_mb == DEFAULT_WORKSPACE_MB
+    assert all(b.connection_id is None for b in built.routes)
+    document = json.loads(built.engine_spec_document())
+    assert document["workspace_path"] == "/w"
+    assert document.get("checkout") is None
+    EngineRunSpec.model_validate({**document, "fencing": 1, "broker_token": "x", "run_token": "y"})
+    assert tools.log.calls == []
+
+
+async def test_the_minimal_engine_gets_no_workspace_without_git() -> None:
+    """The control, with the minimal engine's real declaration (0.2.0 on): ``needs_workspace``
+    only for a checkout (``needs_git_checkout``), so a run with no ``git`` gets no ``/w``.
+    """
+    tools, _conn = with_connection()
+    run_id = new_id("run")
+    frozen = frozen_agent()
+    git = await bound(tools, run_id, frozen)
+    minimal = descriptor(needs_workspace=True, needs_git_checkout=True)
+    built = box_spec(run_id, frozen, git, descriptor=minimal)
+    assert built.limits.workspace_mb is None
+    assert json.loads(built.engine_spec_document()).get("workspace_path") is None
+
+
 #: Planted **in the answers M9 reads** (``RecordingTools.planted``, ``RecordingProviders.
 #: planted_key``): M05's connection and route specs and M04's provider route carry these in every
 #: field M9 is not meant to copy. The test proves M9 copies none of them into what it hands M10.
