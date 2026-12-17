@@ -29,6 +29,7 @@ from typing import Any, cast
 import httpx
 import pytest
 from oaf_kernel.contracts.m06_agents import FrozenAgent
+from oaf_kernel.contracts.m18_files import FileMeta, OwnerRef
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import new_id
 from oaf_kernel.internal import call_deadline
@@ -95,6 +96,8 @@ class _Database:
     model_calls_fail: bool = False
     #: How many times the count was read.
     model_call_reads: int = 0
+    #: The output the terminal update wrote, decoded (``None`` when it wrote none).
+    terminal_output: dict[str, Any] | None = None
 
 
 class _FakeConnection:
@@ -171,6 +174,8 @@ class _FakeConnection:
             return SimpleNamespace(rowcount=self.db.running_rows)
         if statement is worker_module._TERMINAL:
             self.db.thread_statements.append("terminal")
+            written = params.get("output")
+            self.db.terminal_output = None if written is None else json.loads(written)
             return SimpleNamespace(rowcount=self.db.terminal_rows)
         if statement is worker_module._FENCING:
             # Read after a terminal update that matched nothing (the claim is no longer the run's),
@@ -249,6 +254,7 @@ def build(
     threads: "_Threads | None" = None,
     now: Any = None,
     start_outage_s: float = 300.0,
+    files: "_Files | None" = None,
 ) -> tuple[RunWorker, CallLog, RecordingRunner]:
     log = CallLog()
     agents = StubAgents(log=log)
@@ -272,9 +278,12 @@ def build(
         start_outage_s=start_outage_s,
         start_retry_first_s=0.001,
         start_retry_longest_s=0.002,
+        files=files,
     )
     if threads is not None:
         threads.log = log
+    if files is not None:
+        files.log = log
     return worker, log, runner
 
 
@@ -943,3 +952,82 @@ async def test_what_the_heartbeat_decided_during_an_outage_ends_the_retrying(
     assert active is not None and active.verdict == verdict
     assert tries == [1, 1]
     assert runner.specs == [] and "start_box" not in log.operations()
+
+
+class _Files:
+    """M18's ``get_file`` on the internal listener: the files of the calling run, by id."""
+
+    def __init__(self, *, refuse: bool = False) -> None:
+        self.log = CallLog()
+        self.refuse = refuse
+        self.callers: list[str] = []
+
+    async def get_file(self, ctx: Any, file_id: str) -> FileMeta:
+        self.log.add("m18", "get_file", file_id)
+        self.callers.append(ctx.actor.id)
+        if self.refuse:
+            raise ApiError("file.not_found", status=404)
+        return FileMeta(
+            id=file_id,
+            owner=OwnerRef(kind="run", id=ctx.actor.id),
+            name=f"{file_id}.md",
+            content_type="text/markdown",
+            size=70_000,
+            state="stored",
+            pinned=False,
+            expires_at=None,
+            created_at=datetime.now(UTC),
+        )
+
+
+async def _succeed_with(db: _Database, files: _Files, output: dict[str, Any]) -> tuple[Any, Any]:
+    worker, log, _runner = build(files=files)
+    active = await worker.claim_and_start()
+    assert active is not None
+    active.output = output
+    active.verdict = ("succeeded", None, None)
+    await worker.drive(active)
+    return active, log
+
+
+async def test_a_succeeded_run_names_its_files_as_file_refs(db: _Database) -> None:
+    """OpenAgenticFramework#37: a run's output names its files by id (``file_ids``); a parent's
+    agent node needs each as a ``FileRef``. The run's own credential is the only one M18 answers
+    for these files, so they are looked up at its end, before that credential is revoked."""
+    files = _Files()
+    active, log = await _succeed_with(db, files, {"answer": "cut", "file_ids": ["fil_1", "fil_2"]})
+    assert db.terminal_output == {
+        "answer": "cut",
+        "file_ids": ["fil_1", "fil_2"],
+        "files": [
+            {"$file": "fil_1", "name": "fil_1.md", "content_type": "text/markdown", "size": 70000},
+            {"$file": "fil_2", "name": "fil_2.md", "content_type": "text/markdown", "size": 70000},
+        ],
+    }
+    assert files.callers == [active.run_id, active.run_id]
+    ops = log.operations()
+    assert ops.index("get_file") < ops.index("revoke_run_credential")
+
+
+async def test_a_file_m18_does_not_answer_leaves_the_output_as_the_engine_wrote_it(
+    db: _Database,
+) -> None:
+    """A lookup that fails is logged and the run still ends as it would have: the output keeps
+    its ``file_ids`` and gains no ``files``, and the run end goes on to the revocations."""
+    files = _Files(refuse=True)
+    _active, log = await _succeed_with(db, files, {"answer": "cut", "file_ids": ["fil_1"]})
+    assert db.terminal_output == {"answer": "cut", "file_ids": ["fil_1"]}
+    assert "revoke_run_credential" in log.operations()
+
+
+async def test_a_run_with_no_files_or_that_failed_asks_m18_nothing(db: _Database) -> None:
+    files = _Files()
+    await _succeed_with(db, files, {"answer": "short", "file_ids": []})
+    assert files.callers == []
+    worker, _log, _runner = build(files=files)
+    active = await worker.claim_and_start()
+    assert active is not None
+    active.output = {"file_ids": ["fil_1"]}
+    active.verdict = ("failed", "engine_failed", None)
+    await worker.drive(active)
+    assert files.callers == []

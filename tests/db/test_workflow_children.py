@@ -225,7 +225,7 @@ async def test_agent_node_once_per_item_starts_one_child_per_item(kit, su) -> No
     assert status == "succeeded"
     assert output["items"] == [
         {"answer": "1", "data": {"n": 1}, "files": [], "run": first},
-        {"answer": "2", "data": None, "files": [{"file_id": "fil_1"}], "run": second},
+        {"answer": "2", "data": None, "files": [{"$file": "fil_1"}], "run": second},
     ]
     # Started once each: the resumed pass asked for no second child.
     assert len(runs_of(su, run.id)) == 2

@@ -32,21 +32,30 @@ def test_agent_node_once_per_item_starts_one_child_per_item():
     assert interp.frontier.box_queue == [] and interp.frontier.assigned is None
 
 
+ANSWER_REF = {"$file": "fil_1", "name": "answer.md", "content_type": "text/markdown", "size": 70000}
+
+
 def test_agent_node_output_item_shape():
+    """The child's files are ``FileRef`` items (OpenAgenticFramework#37), as its run end
+    recorded them, so a box step after the node reads them with ``oaf.read_file``."""
     interp, m9, box = start(_agent_graph(), [{"text": "one"}])
-    interp.child_ended(
-        "run_child_1", "succeeded", {"answer": "42", "data": {"n": 1}, "file_ids": ["fil_1"]}
-    )
+    output = {"answer": "42", "data": {"n": 1}, "file_ids": ["fil_1"], "files": [ANSWER_REF]}
+    interp.child_ended("run_child_1", "succeeded", output)
     settle(interp, m9, box)
     assert interp.frontier.outcome is not None and interp.frontier.outcome.status == "succeeded"
     [item] = interp.frontier.outputs["a"]
-    assert item == {
-        "answer": "42",
-        "data": {"n": 1},
-        "files": [{"file_id": "fil_1"}],
-        "run": "run_child_1",
-    }
+    assert item == {"answer": "42", "data": {"n": 1}, "files": [ANSWER_REF], "run": "run_child_1"}
     assert set(item) == {"answer", "data", "files", "run"}
+
+
+def test_agent_node_files_without_a_recorded_file_ref_keep_the_reference_key():
+    """A child whose run end could not look its files up names them by id only: the item still
+    carries each under ``$file``, the key ``oaf.read_file`` reads, never a bare ``file_id``."""
+    interp, m9, box = start(_agent_graph(), [{"text": "one"}])
+    interp.child_ended("run_child_1", "succeeded", {"answer": "42", "file_ids": ["fil_1"]})
+    settle(interp, m9, box)
+    [item] = interp.frontier.outputs["a"]
+    assert item["files"] == [{"$file": "fil_1"}]
 
 
 def test_child_failure_resolves_agent_node_as_failed_item():
