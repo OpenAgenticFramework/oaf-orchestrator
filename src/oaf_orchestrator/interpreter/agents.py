@@ -262,12 +262,14 @@ def agent_item(call: ChildCall) -> dict[str, Any]:
 
     ``files`` are the child's files as ``FileRef``s, which its run end recorded (M18's
     ``get_file`` under the child's own credential, OpenAgenticFramework#37). A child whose run end
-    could not look them up names them by id only; each is still carried under ``$file``, the key
+    could not look one up names it by id only; it is still carried under ``$file``, the key
     ``oaf.read_file`` reads, and the parent's box may read it (M18 rule 7)."""
     output = call.output or {}
-    files = output.get("files")
-    if files is None:
-        files = [{"$file": f} for f in output.get("file_ids", []) if isinstance(f, str)]
+    recorded = [f for f in output.get("files") or [] if isinstance(f, dict)]
+    by_id = {f.get("$file"): f for f in recorded}
+    ids = [f for f in output.get("file_ids") or [] if isinstance(f, str)]
+    files = [by_id.get(f) or {"$file": f} for f in ids]
+    files += [f for f in recorded if f.get("$file") not in ids]
     return {
         "answer": output.get("answer"),
         "data": output.get("data"),

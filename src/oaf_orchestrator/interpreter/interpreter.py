@@ -605,6 +605,11 @@ class Interpreter:
                 if call.run_id == run_id and parked.awaited and call.status is None:
                     call.status = status
                     call.output = output
+                    if output is not None:
+                        named = [f for f in output.get("file_ids") or [] if isinstance(f, str)]
+                        self.frontier.child_file_ids = _unique(
+                            [*self.frontier.child_file_ids, *named, *_file_ids(output)]
+                        )
                     done = agents.finish_children(
                         self.graph.node(parked.activation.node_id), parked
                     )
@@ -1099,9 +1104,14 @@ class Interpreter:
                     r.model_dump(mode="json") for r in self.frontier.last_output_refs
                 ]
             # M09 section 4: the files the run made, each once, in the order they were saved.
-            file_ids = _unique(
-                [*self.frontier.artifact_file_ids, *_file_ids(self.frontier.last_output)]
-            )
+            children = set(self.frontier.child_file_ids)
+            file_ids = [
+                f
+                for f in _unique(
+                    [*self.frontier.artifact_file_ids, *_file_ids(self.frontier.last_output)]
+                )
+                if f not in children
+            ]
             if file_ids:
                 output["file_ids"] = file_ids
         self.frontier.outcome = Outcome(

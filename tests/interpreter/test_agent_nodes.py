@@ -6,7 +6,7 @@
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, ParentLink
 
 from tests.interpreter.parking import settle, start, with_fields
-from tests.interpreter.support import edge, graph, node, run_scope
+from tests.interpreter.support import FakeBox, edge, graph, node, run_scope
 
 AGENT = "agt_" + "a" * 32
 RUN = run_scope().id
@@ -397,3 +397,53 @@ def test_an_all_items_agent_step_gives_every_child_the_one_thread_key():
     items = [{"url": "https://example.test/a"}, {"url": "https://example.test/b"}]
     _, m9, _ = start(_code_then_agent("all_items", thread_key="{{ items[0].task.url }}"), items)
     assert [r.thread_key for r in m9.requests] == ["https://example.test/a"] * 2
+
+
+OWN_REF = {"$file": "fil_2", "name": "digest.json", "content_type": "application/json", "size": 9}
+
+
+class _ArtifactBox(FakeBox):
+    """The box's ``output.artifact``: each item gains ``file``, a file of the workflow run."""
+
+    def execute(self, step):
+        result = super().execute(step)
+        if step.node_kind.slug != "output.artifact":
+            return result
+        saved = [{**i, "file": OWN_REF} for i in result.outputs["main"]]
+        return result.model_copy(update={"outputs": {"main": saved}})
+
+
+def test_a_child_files_are_not_the_workflow_runs_own_files():
+    """M09 section 4: a run's ``file_ids`` are the files the run made. A child's files travel in
+    the agent items to the run's last output, and are still not listed as the run's own: only
+    the child's own credential can look them up at the run end (OpenAgenticFramework#37)."""
+    g = graph(
+        [
+            node("t", "trigger.manual"),
+            node("a", "agent.published"),
+            node("after", "output.artifact"),
+        ],
+        [edge("t", "a", task="item.text"), edge("a", "after")],
+    )
+    g = with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+    interp, m9, box = start(g, [{"text": "one"}], box=_ArtifactBox())
+    output = {"answer": "long", "file_ids": ["fil_1"], "files": [ANSWER_REF]}
+    interp.child_ended("run_child_1", "succeeded", output)
+    settle(interp, m9, box)
+    outcome = interp.frontier.outcome
+    assert outcome is not None and outcome.status == "succeeded", outcome
+    assert outcome.output is not None
+    [item] = outcome.output["items"]
+    assert item["files"] == [ANSWER_REF] and item["file"] == OWN_REF
+    assert outcome.output["file_ids"] == ["fil_2"]
+
+
+def test_a_file_the_child_end_could_not_look_up_keeps_its_place_by_id():
+    """The child's run end recorded a ``FileRef`` for one file and not the other: the item
+    carries both, in ``file_ids`` order, the second by id."""
+    interp, m9, box = start(_agent_graph(), [{"text": "one"}])
+    output = {"answer": "42", "file_ids": ["fil_0", "fil_1"], "files": [ANSWER_REF]}
+    interp.child_ended("run_child_1", "succeeded", output)
+    settle(interp, m9, box)
+    [item] = interp.frontier.outputs["a"]
+    assert item["files"] == [{"$file": "fil_0"}, ANSWER_REF]
