@@ -6,6 +6,7 @@
 import pytest
 from oaf_kernel.contracts.m09_orchestrator import RunFilter
 from oaf_kernel.errors import ApiError
+from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
 from tests.db.support import AGENT_ID, start_request, wiring
@@ -139,3 +140,68 @@ async def test_list_runs_filters_by_status_and_agent(app_engine, worker_engine, 
         caller.context(), RunFilter(agent_id="agt_nobody"), PageParams()
     )
     assert other_agent.items == []
+
+
+async def test_list_runs_says_who_started_each_run_as_get_run_does(
+    app_engine, worker_engine, rows: Rows
+) -> None:
+    """``RunSummary.started_by`` is ``Run.started_by``, read from the same row in the one query."""
+    first = rows.credential("session")
+    second = rows.credential("session", tenant=to_uuid(first.tenant_id, "ten"))
+    kit = wiring(app_engine, worker_engine)
+    for i, who in enumerate((first, second, first)):
+        await kit.service.start_run(who.context(), start_request(key=f"s{i}"))
+
+    listed = await kit.service.list_runs(first.context(), RunFilter(), PageParams())
+    assert len(listed.items) == 3
+    for item in listed.items:
+        assert item.started_by == (await kit.service.get_run(first.context(), item.id)).started_by
+    assert [item.started_by.id for item in listed.items] == [
+        first.context().actor.id,
+        second.context().actor.id,
+        first.context().actor.id,
+    ]
+
+
+async def test_list_runs_filters_by_starter_before_the_page(
+    app_engine, worker_engine, rows: Rows
+) -> None:
+    """The starter filter is in the query, not applied to a page: every page is full."""
+    first = rows.credential("session")
+    second = rows.credential("session", tenant=to_uuid(first.tenant_id, "ten"))
+    kit = wiring(app_engine, worker_engine)
+    firsts: list[str] = []
+    for i in range(5):
+        firsts.append((await kit.service.start_run(first.context(), start_request(key=f"a{i}"))).id)
+        await kit.service.start_run(second.context(), start_request(key=f"b{i}"))
+
+    pages = await _every_page(
+        kit, first.context(), RunFilter(started_by=first.context().actor.id), limit=2
+    )
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert [run for page in pages for run in page] == list(reversed(firsts))
+    nobody = await kit.service.list_runs(
+        first.context(), RunFilter(started_by="usr_nobody"), PageParams()
+    )
+    assert nobody.items == []
+    agents = await kit.service.list_runs(
+        first.context(), RunFilter(definition_kind="agent"), PageParams(limit=100)
+    )
+    assert len(agents.items) == 10
+    workflows = await kit.service.list_runs(
+        first.context(), RunFilter(definition_kind="workflow"), PageParams()
+    )
+    assert workflows.items == []
+
+
+async def _every_page(kit, ctx, filters: RunFilter, *, limit: int) -> list[list[str]]:
+    """Each page's run ids, following the cursor to the end."""
+    pages: list[list[str]] = []
+    cursor: str | None = None
+    for _page in range(20):
+        page = await kit.service.list_runs(ctx, filters, PageParams(limit=limit, cursor=cursor))
+        pages.append([row.id for row in page.items])
+        cursor = page.next_cursor
+        if cursor is None:
+            return pages
+    raise AssertionError("the cursor never ended")

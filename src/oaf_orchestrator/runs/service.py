@@ -2247,7 +2247,13 @@ class RunService:
         """The tenant's runs, newest first, filtered as the contract's query parameters allow.
 
         The keyset is ``(queued_at, id)`` and both halves travel in the cursor: two runs queued in
-        the same instant are still ordered, so a page can neither repeat a row nor skip one.
+        the same instant are still ordered, so a page can neither repeat a row nor skip one. Every
+        filter is part of the one ``WHERE``, before ``LIMIT`` and the cursor, so a filtered page is
+        full and the next one starts where it ended.
+
+        Each row carries ``started_by`` from its own columns, the value ``get_run`` returns: no
+        read per row. Which rows are listed is the scope above, never wider than what ``get_run``
+        would answer for the same credential.
         """
         where, params = _list_scope(ctx)
         if ctx.credential == "run":
@@ -2281,6 +2287,13 @@ class RunService:
         if filters.started_before is not None:
             where.append("started_at < :started_before")
             params["started_before"] = filters.started_before
+        if filters.definition_kind is not None:
+            # On the definition, not the run's ``kind``: an assistant run's run kind is ``agent``.
+            where.append("definition_kind = :definition_kind")
+            params["definition_kind"] = filters.definition_kind
+        if filters.started_by is not None:
+            where.append("started_by_id = :started_by")
+            params["started_by"] = filters.started_by
         if page.cursor is not None:
             position = decode_cursor(page.cursor, ctx)
             queued_at, after_id = position.get("q"), position.get("i")
@@ -3296,6 +3309,11 @@ def _definition(row: Any) -> DefinitionRef:
     )
 
 
+def _started_by(row: Any) -> Actor:
+    """Who started the run, as ``get_run`` and ``list_runs`` both return it."""
+    return Actor(kind=row.started_by_kind, id=row.started_by_id)
+
+
 def _run(row: Any, tenant_id: str) -> Run:
     return Run(
         id=from_uuid(row.id, "run"),
@@ -3309,7 +3327,7 @@ def _run(row: Any, tenant_id: str) -> Run:
         root_run_id=from_uuid(row.root_run_id, "run"),
         awaited=row.awaited,
         trigger=row.trigger,
-        started_by=Actor(kind=row.started_by_kind, id=row.started_by_id),
+        started_by=_started_by(row),
         test=row.test,
         summary_only=row.summary_only,
         long_lived=row.long_lived,
@@ -3357,6 +3375,7 @@ def _summary(row: Any) -> RunSummary:
         test=row.test,
         started_at=row.started_at,
         ended_at=row.ended_at,
+        started_by=_started_by(row),
     )
 
 
