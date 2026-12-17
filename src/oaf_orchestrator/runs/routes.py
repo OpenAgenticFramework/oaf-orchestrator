@@ -42,6 +42,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     EventBatch,
     ParentLink,
     Run,
+    RunDefinitionKindFilter,
     RunEventIn,
     RunFilter,
     RunInputAck,
@@ -184,6 +185,8 @@ def run_router(
         parent_run_id: Annotated[str | None, Query()] = None,
         started_after: Annotated[AwareDatetime | None, Query()] = None,
         started_before: Annotated[AwareDatetime | None, Query()] = None,
+        definition_kind: Annotated[RunDefinitionKindFilter | None, Query()] = None,
+        started_by: Annotated[str | None, Query(min_length=1)] = None,
         limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
         cursor: Annotated[str | None, Query()] = None,
     ) -> Page[RunSummary]:
@@ -195,6 +198,8 @@ def run_router(
             parent_run_id=None if parent_run_id is None else parse_id(parent_run_id, "run"),
             started_after=started_after,
             started_before=started_before,
+            definition_kind=definition_kind,
+            started_by=started_by,
         )
         async with gateway_call(request, engine) as (_conn, ctx):
             return await service.list_runs(ctx, filters, PageParams(limit=limit, cursor=cursor))
