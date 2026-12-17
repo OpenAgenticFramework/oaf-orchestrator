@@ -72,6 +72,7 @@ from oaf_kernel.contracts.m10_runner import (
     Limits,
     WorkspaceSnapshot,
 )
+from oaf_kernel.contracts.m18_files import FileRef
 from oaf_kernel.db import ScopeSetupError, no_tenant_transaction, scoped_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
@@ -148,6 +149,7 @@ from oaf_orchestrator.pending.store import (
 from oaf_orchestrator.ports import (
     Agents,
     AssistantDefinitions,
+    Files,
     Identity,
     Notifications,
     Providers,
@@ -676,8 +678,13 @@ class RunWorker:
         ingestion_image: str | None = None,
         assistant: AssistantDefinitions | None = None,
         generations: ReleaseGenerations | None = None,
+        files: Files | None = None,
     ) -> None:
         self._engine = engine
+        #: M18's ``get_file`` (OpenAgenticFramework#37): a succeeded run's files are recorded as
+        #: ``FileRef``s at its end. ``None`` records none, and a parent's agent node then carries
+        #: each file by id alone.
+        self._files = files
         #: M05's ``get_release_generation`` (OpenAgenticFramework#33, #34): a run that records a
         #: generation takes its engine image from that generation's descriptors, never from the
         #: file. ``None`` fails such a run at its claim (``platform.unavailable``).
@@ -2160,6 +2167,8 @@ class RunWorker:
     ) -> None:
         """The run-end order (rule 3). See this module's docstring for why it is this order."""
         await self._stop_heartbeat(active)
+        if status == "succeeded":
+            await self._record_file_refs(active)
         run_uuid = str(to_uuid(active.run_id, "run"))
         async with scoped_transaction(self._engine, active.ctx) as conn:
             mine = (await conn.execute(_THREAD_OF, {"id": run_uuid})).one_or_none()
@@ -2249,6 +2258,41 @@ class RunWorker:
         await self._attempt(
             active, "revoke_run_credential", self._identity.revoke_run_credential(active.ctx)
         )
+
+    async def _record_file_refs(self, active: ActiveRun) -> None:
+        """Add ``files`` to a succeeded run's output: each file its ``file_ids`` names, as a
+        ``FileRef`` (OpenAgenticFramework#37). A parent's agent node carries these to the steps
+        after it, and only the run's own credential may look them up, so it is done here, before
+        the terminal write and the revocation.
+
+        Not re-raised, like every run-end step: a file M18 does not answer leaves the output as
+        the engine wrote it, and the error is logged with the run."""
+        output = active.output
+        if self._files is None or output is None or "files" in output:
+            return
+        file_ids = [f for f in output.get("file_ids") or [] if isinstance(f, str)]
+        if not file_ids:
+            return
+        try:
+            refs = []
+            for file_id in file_ids:
+                meta = await self._files.get_file(active.ctx, file_id)
+                ref = FileRef.model_validate(
+                    {
+                        "$file": meta.id,
+                        "name": meta.name,
+                        "content_type": meta.content_type,
+                        "size": meta.size,
+                    }
+                )
+                refs.append(ref.model_dump(mode="json", by_alias=True))
+        except Exception:
+            logger.exception(
+                "run end: looking up the run's files failed; its output names them by id only",
+                extra={"run_id": active.run_id, "fencing": active.claim.fencing},
+            )
+            return
+        active.output = {**output, "files": refs}
 
     async def _append_turns(
         self, active: ActiveRun, thread_id: str, run_uuid: str, task_input: dict[str, Any] | None

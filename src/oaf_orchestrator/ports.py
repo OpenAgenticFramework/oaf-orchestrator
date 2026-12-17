@@ -39,11 +39,13 @@ from oaf_kernel.contracts.m08_workflows import ApprovalView as WorkflowApprovalV
 from oaf_kernel.contracts.m08_workflows import FrozenWorkflow, WorkflowVersionRef
 from oaf_kernel.contracts.m10_runner import Box, BoxSpec, WorkspaceSnapshot
 from oaf_kernel.contracts.m15_assistant import AssistantDefinition
+from oaf_kernel.contracts.m18_files import FileMeta
 
 __all__ = [
     "ApiCatalogue",
     "Agents",
     "AssistantDefinitions",
+    "Files",
     "Identity",
     "Notifications",
     "Providers",
@@ -206,6 +208,15 @@ class Threads(Protocol):
     async def append_turns(
         self, ctx: TenantContext, thread_id: str, run_id: str, turns: list[ConversationTurn]
     ) -> None: ...
+
+
+class Files(Protocol):
+    """M18's ``get_file`` on its internal listener (``FilesInternalV1``), under a run's own
+    credential: one file of that run, ``file.not_found`` for any other. The worker reads a run's
+    files at its end, while the credential is still live, to record them as ``FileRef``s for a
+    parent's agent node (OpenAgenticFramework#37)."""
+
+    async def get_file(self, ctx: TenantContext, file_id: str) -> FileMeta: ...
 
 
 class Providers(Protocol):

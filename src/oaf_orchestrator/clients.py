@@ -113,6 +113,7 @@ from oaf_kernel.contracts.m15_assistant import (
     AssistantInternalV1,
     GetAssistantDefinitionRequest,
 )
+from oaf_kernel.contracts.m18_files import FileMeta, FilesInternalV1, GetFile
 from oaf_kernel.db import bind_credential
 from oaf_kernel.errors import ApiError
 from oaf_kernel.internal import idempotency_key, internal_client
@@ -456,6 +457,18 @@ class RunnerClient:
             await self._client.begin_input(request)
 
 
+class FilesClient:
+    """``ports.Files`` over M18's internal listener in ``oaf-api``."""
+
+    def __init__(self, client: FilesInternalV1) -> None:
+        self._client = client
+
+    async def get_file(self, ctx: TenantContext, file_id: str) -> FileMeta:
+        """``FilesInternalV1.get_file`` with the run's own credential: a file of that run only."""
+        with bind_credential(ctx):
+            return await self._client.get_file(GetFile(file_id=file_id))
+
+
 logger = logging.getLogger("oaf_orchestrator.notify")
 
 
@@ -539,6 +552,8 @@ class Clients:
     notifications: NotificationsClient
     #: M15's ``get_assistant_definition`` on oaf-api's internal listener (glue#377).
     assistant: AssistantClient
+    #: M18's ``get_file`` on oaf-api's internal listener (OpenAgenticFramework#37).
+    files: FilesClient
     _closers: tuple[object, ...]
 
     async def aclose(self) -> None:
@@ -562,6 +577,7 @@ def build_clients(settings: Settings) -> Clients:
     m10 = internal_client(RunnerInternalV1, runner, token)  # type: ignore[type-abstract]
     m13 = internal_client(ObservabilityInternalV1, api, token)  # type: ignore[type-abstract]
     m15 = internal_client(AssistantInternalV1, api, token)  # type: ignore[type-abstract]
+    m18 = internal_client(FilesInternalV1, api, token)  # type: ignore[type-abstract]
     return Clients(
         identity=IdentityClient(m01),
         agents=AgentsClient(m06),
@@ -571,5 +587,6 @@ def build_clients(settings: Settings) -> Clients:
         runner=RunnerClient(m10),
         notifications=NotificationsClient(m13),
         assistant=AssistantClient(m15),
-        _closers=(m01, m04, m05, m06, m08, m10, m13, m15),
+        files=FilesClient(m18),
+        _closers=(m01, m04, m05, m06, m08, m10, m13, m15, m18),
     )
