@@ -4,11 +4,14 @@
 """Starting, reading and listing a run, against the real schema."""
 
 import pytest
-from oaf_kernel.contracts.m09_orchestrator import RunFilter
+from httpx import ASGITransport, AsyncClient
+from oaf_kernel.contracts.m09_orchestrator import RunFilter, RunSummary
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
-from oaf_kernel.pagination import PageParams
+from oaf_kernel.pagination import Page, PageParams
 
+from oaf_orchestrator.app import create_app
+from oaf_orchestrator.settings import Settings
 from tests.db.support import AGENT_ID, start_request, wiring
 from tests.dbfixtures import Rows
 
@@ -192,6 +195,49 @@ async def test_list_runs_filters_by_starter_before_the_page(
         first.context(), RunFilter(definition_kind="workflow"), PageParams()
     )
     assert workflows.items == []
+
+
+async def test_the_public_route_takes_the_starter_and_definition_kind_filters(
+    app_engine, worker_engine, rows: Rows
+) -> None:
+    """``GET /v1/runs`` as the gateway forwards it: both query parameters reach the query, each
+    row carries ``started_by``, and a value outside the contract is a validation error."""
+    first = rows.credential("session")
+    second = rows.credential("session", tenant=to_uuid(first.tenant_id, "ten"))
+    kit = wiring(app_engine, worker_engine)
+    firsts: list[str] = []
+    for i in range(3):
+        firsts.append((await kit.service.start_run(first.context(), start_request(key=f"h{i}"))).id)
+        await kit.service.start_run(second.context(), start_request(key=f"k{i}"))
+
+    app = create_app(Settings(), engine=app_engine, service=kit.service)
+    headers = {"Authorization": f"Service {rows.service('api')}", **first.behalf()}
+    starter = first.context().actor.id
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://o") as client:
+        mine = await client.get(
+            "/v1/runs",
+            params={"started_by": starter, "definition_kind": "agent", "limit": 2},
+            headers=headers,
+        )
+        assert mine.status_code == 200, mine.text
+        page = Page[RunSummary].model_validate(mine.json())
+        assert [r.id for r in page.items] == list(reversed(firsts))[:2]
+        assert all(r.started_by.id == starter for r in page.items)
+        assert page.next_cursor is not None
+        rest = await client.get(
+            "/v1/runs",
+            params={"started_by": starter, "definition_kind": "agent", "cursor": page.next_cursor},
+            headers=headers,
+        )
+        assert [r["id"] for r in rest.json()["items"]] == [firsts[0]]
+        workflows = await client.get(
+            "/v1/runs", params={"definition_kind": "workflow"}, headers=headers
+        )
+        assert (workflows.status_code, workflows.json()["items"]) == (200, [])
+        for bad in ({"definition_kind": "quick_agent"}, {"started_by": ""}):
+            refused = await client.get("/v1/runs", params=bad, headers=headers)
+            assert refused.status_code == 422, (bad, refused.text)
+            assert refused.json()["error"]["code"] == "request.validation", bad
 
 
 async def _every_page(kit, ctx, filters: RunFilter, *, limit: int) -> list[list[str]]:

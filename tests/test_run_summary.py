@@ -60,6 +60,7 @@ def _row(**changes: Any) -> SimpleNamespace:
         ("run", "run_00000000000000000000000000000004"),
         ("publisher", "usr_00000000000000000000000000000005"),
         ("system", "system"),
+        ("assistant", "assistant"),
         ("job", "job_00000000000000000000000000000006"),
     ],
 )
