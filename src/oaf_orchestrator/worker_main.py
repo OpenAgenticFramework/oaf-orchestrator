@@ -158,6 +158,7 @@ def build_worker(settings: Settings) -> tuple[RunWorker, Clients]:
         notifications=clients.notifications,
         assistant=clients.assistant,
         generations=clients.tools,
+        files=clients.files,
     )
     return worker, clients
 

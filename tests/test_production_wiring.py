@@ -769,6 +769,19 @@ def test_production_wiring_reads_assistant_definitions_through_m15(tmp_path: Pat
         asyncio.run(clients.aclose())
 
 
+def test_production_wiring_looks_run_files_up_through_m18(tmp_path: Path) -> None:
+    """The worker is built with M18's client, so a run's end records its files as ``FileRef``s
+    for a parent's agent node (OpenAgenticFramework#37)."""
+    from oaf_orchestrator.clients import FilesClient
+
+    worker, clients = build_worker(_settings(tmp_path))
+    try:
+        assert isinstance(worker._files, FilesClient)
+        assert worker._files is clients.files
+    finally:
+        asyncio.run(clients.aclose())
+
+
 async def test_a_secret_that_is_not_assigned_reaches_the_run_end_over_the_wire() -> None:
     """OpenAgenticFramework#671 slice 1b: M05's listener answers the refusal with the kernel's error
     body, whose redaction keeps the four keys the failed run records."""

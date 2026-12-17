@@ -277,6 +277,10 @@ class Frontier(BaseModel):
     #: The files the run's ``output.artifact`` steps saved, in order: the run's output lists them
     #: in ``file_ids`` whatever later steps do with the items (M08 node table).
     artifact_file_ids: list[str] = Field(default_factory=list)
+    #: The files of the awaited children that ended, which the agent items carry: never the run's
+    #: own, so the run's output does not list them in ``file_ids`` (M09 section 4,
+    #: OpenAgenticFramework#37).
+    child_file_ids: list[str] = Field(default_factory=list)
     outcome: Outcome | None = None
     # Task 3b: platform steps waiting without a box, and what the caller must do with this frontier.
     parked: list[Parked] = Field(default_factory=list)

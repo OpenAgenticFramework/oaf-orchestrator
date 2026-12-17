@@ -72,6 +72,7 @@ from oaf_kernel.contracts.m10_runner import (
     Limits,
     WorkspaceSnapshot,
 )
+from oaf_kernel.contracts.m18_files import FileRef
 from oaf_kernel.db import ScopeSetupError, no_tenant_transaction, scoped_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
@@ -148,6 +149,7 @@ from oaf_orchestrator.pending.store import (
 from oaf_orchestrator.ports import (
     Agents,
     AssistantDefinitions,
+    Files,
     Identity,
     Notifications,
     Providers,
@@ -193,6 +195,9 @@ RENEW_EVERY_S = 10
 #: renewal that succeeded, the claim is no longer this worker's to hold: the reaper may already
 #: have requeued or failed the run (oaf-orchestrator#69).
 LEASE_S = 30.0
+#: How long a succeeded run's end may spend looking up its files, all of them together
+#: (OpenAgenticFramework#37). Well inside the lease, which is still renewed while it runs.
+FILE_REFS_BOUND_S = 10.0
 
 #: How long one renewal may take, on the server (its own ``statement_timeout``) and in the
 #: worker, before it counts as not confirmed -- and so as a lost claim. Well inside the lease.
@@ -588,6 +593,26 @@ def _refusal_details(refused: ApiError) -> dict[str, str] | None:
     return shown or None
 
 
+async def _file_ref(files: Files, active: ActiveRun, file_id: str) -> dict[str, Any] | None:
+    """One file of the run as a ``FileRef``, or ``None`` when it cannot be one."""
+    extra = {"run_id": active.run_id, "fencing": active.claim.fencing, "file_id": file_id}
+    try:
+        meta = await files.get_file(active.ctx, file_id)
+    except ApiError as exc:
+        logger.warning("run end: M18 refused a file of the output (%s)", exc.code, extra=extra)
+        return None
+    except Exception:
+        logger.exception("run end: looking up a file of the output failed", extra=extra)
+        return None
+    if meta.state != "stored":
+        logger.warning("run end: a file of the output is %s, not stored", meta.state, extra=extra)
+        return None
+    ref = FileRef.model_validate(
+        {"$file": meta.id, "name": meta.name, "content_type": meta.content_type, "size": meta.size}
+    )
+    return ref.model_dump(mode="json", by_alias=True)
+
+
 @contextmanager
 def _deadline(seconds: float) -> Iterator[None]:
     """Bind an ADR 0020 call deadline ``seconds`` from now; the client sends it as
@@ -676,8 +701,15 @@ class RunWorker:
         ingestion_image: str | None = None,
         assistant: AssistantDefinitions | None = None,
         generations: ReleaseGenerations | None = None,
+        files: Files | None = None,
+        file_refs_bound_s: float = FILE_REFS_BOUND_S,
     ) -> None:
         self._engine = engine
+        #: M18's ``get_file`` (OpenAgenticFramework#37): a succeeded run's files are recorded as
+        #: ``FileRef``s at its end. ``None`` records none, and a parent's agent node then carries
+        #: each file by id alone.
+        self._files = files
+        self._file_refs_bound_s = file_refs_bound_s
         #: M05's ``get_release_generation`` (OpenAgenticFramework#33, #34): a run that records a
         #: generation takes its engine image from that generation's descriptors, never from the
         #: file. ``None`` fails such a run at its claim (``platform.unavailable``).
@@ -2159,6 +2191,10 @@ class RunWorker:
         self, active: ActiveRun, status: RunStatus, reason: str | None, limit_hit: str | None
     ) -> None:
         """The run-end order (rule 3). See this module's docstring for why it is this order."""
+        if status == "succeeded":
+            # Before the heartbeat stops: the lease is still renewed while M18 answers, so the
+            # lookup cannot cost the run its terminal write (bounded by ``file_refs_bound_s``).
+            await self._record_file_refs(active)
         await self._stop_heartbeat(active)
         run_uuid = str(to_uuid(active.run_id, "run"))
         async with scoped_transaction(self._engine, active.ctx) as conn:
@@ -2249,6 +2285,39 @@ class RunWorker:
         await self._attempt(
             active, "revoke_run_credential", self._identity.revoke_run_credential(active.ctx)
         )
+
+    async def _record_file_refs(self, active: ActiveRun) -> None:
+        """Add ``files`` to a succeeded run's output: each stored file its ``file_ids`` names, as
+        a ``FileRef`` (OpenAgenticFramework#37). A parent's agent node carries these to the steps
+        after it, and only the run's own credential may look them up, so it is done at the run
+        end, while the lease and the credential are still held.
+
+        Each file is looked up on its own: one M18 does not answer for (not the run's own, or
+        gone) or one never uploaded is left out, and the others keep their references. The whole
+        lookup is bounded by ``file_refs_bound_s``; past it the output keeps the references found
+        so far, and with none it is left as the engine wrote it. Nothing here fails the run: a
+        file left out is still named in ``file_ids``, and the agent node carries it by id."""
+        output, files = active.output, self._files
+        if files is None or output is None or "files" in output:
+            return
+        file_ids = [f for f in output.get("file_ids") or [] if isinstance(f, str)]
+        if not file_ids:
+            return
+        refs: list[dict[str, Any]] = []
+        extra = {"run_id": active.run_id, "fencing": active.claim.fencing}
+        try:
+            async with asyncio.timeout(self._file_refs_bound_s):
+                with _deadline(self._file_refs_bound_s):
+                    for file_id in file_ids:
+                        ref = await _file_ref(files, active, file_id)
+                        if ref is not None:
+                            refs.append(ref)
+        except TimeoutError:
+            logger.warning(
+                "run end: M18 did not answer for every file in time; the rest go by id", extra=extra
+            )
+        if refs:
+            active.output = {**output, "files": refs}
 
     async def _append_turns(
         self, active: ActiveRun, thread_id: str, run_uuid: str, task_input: dict[str, Any] | None
