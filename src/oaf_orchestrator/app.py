@@ -39,12 +39,20 @@ from oaf_orchestrator.diagnostic.definition import with_diagnostic
 from oaf_orchestrator.events import coalescer
 from oaf_orchestrator.events.hub import EventHubs
 from oaf_orchestrator.forwarded import forwarded_context
+from oaf_orchestrator.host_access import HostAccessService
 from oaf_orchestrator.internal_api import OrchestratorInternal
 from oaf_orchestrator.ledger import OperationLedgerService
 from oaf_orchestrator.ledger.routes import ledger_router
 from oaf_orchestrator.pending import PendingActionService
 from oaf_orchestrator.pending.routes import pending_action_router
-from oaf_orchestrator.ports import Agents, ApiCatalogue, ClassifiesChanges, Identity, Threads
+from oaf_orchestrator.ports import (
+    Agents,
+    ApiCatalogue,
+    ClassifiesChanges,
+    HostGrants,
+    Identity,
+    Threads,
+)
 from oaf_orchestrator.run_settings import RunSettingsService, run_settings_router
 from oaf_orchestrator.runs.routes import run_router
 from oaf_orchestrator.runs.service import RunService
@@ -137,6 +145,8 @@ def _pending(settings: Settings, engine: AsyncEngine, service: RunService) -> Pe
         # M05's catalogue_approval_view, for an assistant's catalogue import (#598).
         catalogue=_catalogue(service.tools),
         descriptors=_descriptors(settings),
+        # M06's add_host_grant, for "Always for this agent" (OpenAgenticFramework#55).
+        host_grants=_host_grants(service.agents),
     )
 
 
@@ -164,6 +174,12 @@ def _classifier(client: object) -> ClassifiesChanges | None:
     """The client when it serves ``classify_change`` (the internal clients do), else ``None``,
     which the gate refuses on rather than deciding a change unclassified."""
     return client if hasattr(client, "classify_change") else None
+
+
+def _host_grants(client: object) -> HostGrants | None:
+    """The client when it serves ``add_host_grant`` (the internal client does), else ``None``,
+    which refuses "Always for this agent" rather than answering it with no grant."""
+    return client if hasattr(client, "add_host_grant") else None
 
 
 def _catalogue(client: object) -> ApiCatalogue | None:
@@ -277,6 +293,7 @@ def create_internal_app(
     pending: PendingActionService | None = None,
     ledger: OperationLedgerService | None = None,
     run_settings: RunSettingsService | None = None,
+    host_access: HostAccessService | None = None,
 ) -> FastAPI:
     """The internal listener.
 
@@ -293,6 +310,8 @@ def create_internal_app(
         ledger = _ledger(settings, engine, service)
     if run_settings is None:
         run_settings = _run_settings(engine, service)
+    if host_access is None:
+        host_access = HostAccessService(engine=engine)
     app = FastAPI(
         openapi_url=None, docs_url=None, redoc_url=None, lifespan=_lifespan(clients, engine)
     )
@@ -302,7 +321,11 @@ def create_internal_app(
         "m09",
         1,
         OrchestratorInternal(
-            service=service, pending=pending, ledger=ledger, run_settings=run_settings
+            service=service,
+            pending=pending,
+            ledger=ledger,
+            run_settings=run_settings,
+            host_access=host_access,
         ),
         OrchestratorInternalV1,
         engine=engine,
@@ -315,4 +338,5 @@ def create_internal_app(
     app.state.pending = pending
     app.state.ledger = ledger
     app.state.run_settings = run_settings
+    app.state.host_access = host_access
     return app

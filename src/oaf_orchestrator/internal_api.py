@@ -28,6 +28,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     AnswerPendingActionResponse,
     AppendEventsRequest,
     AppendEventsResponse,
+    AskHostRequest,
+    AskHostResponse,
     AwaitTriggerResponseRequest,
     AwaitTriggerResponseResponse,
     BeginOperationRequest,
@@ -63,6 +65,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     GetStepWorkResponse,
     GetTriggeredRunRequest,
     GetTriggeredRunResponse,
+    GetWebAccessRequest,
+    GetWebAccessResponse,
     ListInputsRequest,
     ListInputsResponse,
     ListPendingActionsRequest,
@@ -78,6 +82,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     ReadEventsRequest,
     ReadEventsResponse,
     ReportBoxStateRequest,
+    ReportHostRefusedRequest,
     ReportStepResultRequest,
     RunExportBatch,
     SendInputRequest,
@@ -90,12 +95,15 @@ from oaf_kernel.contracts.m09_orchestrator import (
     StartTriggeredRunResponse,
     UpdateRunSettingsRequest,
     UpdateRunSettingsResponse,
+    UpdateWebAccessRequest,
+    UpdateWebAccessResponse,
 )
 from oaf_kernel.db import current_tenant_context
 from oaf_kernel.errors import ApiError
 from oaf_kernel.internal import current_idempotency_key
 from oaf_kernel.pagination import PageParams
 
+from oaf_orchestrator.host_access import HostAccessService
 from oaf_orchestrator.ledger import OperationLedgerService
 from oaf_orchestrator.pending import PendingActionService
 from oaf_orchestrator.run_settings import RunSettingsService
@@ -132,11 +140,13 @@ class OrchestratorInternal:
         pending: PendingActionService,
         ledger: OperationLedgerService,
         run_settings: RunSettingsService,
+        host_access: HostAccessService | None = None,
     ) -> None:
         self._service = service
         self._pending = pending
         self._ledger = ledger
         self._run_settings = run_settings
+        self._host_access = host_access
 
     # --- runs: the slice ----------------------------------------------------------------------
 
@@ -396,3 +406,30 @@ class OrchestratorInternal:
     async def set_tenant_run_cap(self, request: SetTenantRunCapRequest) -> Done:
         await self._run_settings.set_tenant_run_cap(caller(), request.workspace_id, request.cap)
         return Done()
+
+    # --- web access (OpenAgenticFramework#55) ---------------------------------------------------
+
+    async def ask_host(self, request: AskHostRequest) -> AskHostResponse:
+        return await self._host_access_service().ask_host(
+            caller(), request.run_id, request.fencing, request.host
+        )
+
+    async def report_host_refused(self, request: ReportHostRefusedRequest) -> Done:
+        await self._host_access_service().report_host_refused(
+            caller(), request.run_id, request.fencing, request.host
+        )
+        return Done()
+
+    def _host_access_service(self) -> HostAccessService:
+        if self._host_access is None:
+            # Built by ``create_internal_app``; only a hand-made instance can lack it.
+            _later("ask_host", "a listener built with a host access service")
+        return self._host_access
+
+    async def get_web_access(self, request: GetWebAccessRequest) -> GetWebAccessResponse:
+        found = await self._run_settings.get_web_access(caller())
+        return GetWebAccessResponse(mode=found.mode)
+
+    async def update_web_access(self, request: UpdateWebAccessRequest) -> UpdateWebAccessResponse:
+        stored = await self._run_settings.update_web_access(caller(), request.settings)
+        return UpdateWebAccessResponse(mode=stored.mode)

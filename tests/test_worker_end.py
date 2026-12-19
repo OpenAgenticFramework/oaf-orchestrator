@@ -133,6 +133,7 @@ class _FakeConnection:
                     workspace_snapshot_digest=None,
                     max_spend=None,
                     release_generation=None,
+                    web_access=None,
                 )
             )
         if statement is worker_module._PAST_LIMIT:

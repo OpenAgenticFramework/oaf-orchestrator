@@ -369,3 +369,12 @@ def test_the_definition_names_only_fields_the_pinned_boxs_kernel_knows() -> None
     document = json.loads(spec(frozen=agent).engine_spec_document())
     assert set(document["definition"]) <= BOX_KERNEL_FROZEN_AGENT_FIELDS
     assert "release_generation" not in document["definition"]
+
+
+def test_build_box_spec_carries_web_access() -> None:
+    """OpenAgenticFramework#55: the run's frozen mode, for the broker; absent is today's."""
+    built = spec(web_access="ask")
+    assert built.web_access == "ask"
+    plain = spec()
+    assert plain.web_access is None
+    assert "web_access" not in plain.model_dump(mode="json")

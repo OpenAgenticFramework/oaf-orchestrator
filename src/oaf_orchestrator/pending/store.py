@@ -53,7 +53,7 @@ COLUMNS = """
     created_by_run, ledger_key,
     confirms, content_hash, used_at, change_diff, subject, description, form_schema, deadline,
     deadline_outcome, status, answered_by_kind, answered_by_actor_kind, answered_by_actor_id,
-    comment, form_values, answered_at, created_at,
+    comment, form_values, answered_at, created_at, host, host_scope,
     (SELECT l.tool ->> 'tool_id' FROM m09_orchestrator.operation_ledger AS l
       WHERE l.tenant_id = pending_actions.tenant_id AND l.key = pending_actions.ledger_key)
       AS tool_id

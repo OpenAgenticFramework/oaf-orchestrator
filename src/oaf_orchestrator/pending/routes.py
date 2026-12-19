@@ -18,6 +18,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Path, Query, Request
 from oaf_kernel.contracts.m09_orchestrator import (
+    HostScope,
     PendingAction,
     PendingActionAnswer,
     PendingActionCreate,
@@ -33,7 +34,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from oaf_orchestrator.forwarded import gateway_call
 from oaf_orchestrator.pending.service import PendingActionService
 
-__all__ = ["PendingActionComment", "PendingActionSubmit", "pending_action_router"]
+__all__ = [
+    "PendingActionApproval",
+    "PendingActionComment",
+    "PendingActionSubmit",
+    "pending_action_router",
+]
 
 
 class PendingActionComment(BaseModel):
@@ -42,6 +48,17 @@ class PendingActionComment(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     comment: str | None = Field(default=None, max_length=2000)
+
+
+class PendingActionApproval(BaseModel):
+    """``approvePendingAction``'s body: ``{comment?, host_scope?}``. ``host_scope`` only when
+    allowing a site (OpenAgenticFramework#55): ``once`` for this run, ``always`` saves the site on
+    the agent. Its own model, so reject never takes it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    comment: str | None = Field(default=None, max_length=2000)
+    host_scope: HostScope | None = None
 
 
 class PendingActionSubmit(BaseModel):
@@ -103,10 +120,16 @@ def pending_action_router(*, engine: AsyncEngine, service: PendingActionService)
         async with gateway_call(request, engine, admits_approval_link=link) as (_conn, ctx):
             return await service.answer_pending_action(ctx, action, answer)
 
-    def _decided(decision: str, body: PendingActionComment | None) -> PendingActionAnswer:
-        return PendingActionAnswer.model_validate(
-            {"decision": decision, "comment": None if body is None else body.comment}
-        )
+    def _decided(
+        decision: str, body: PendingActionComment | PendingActionApproval | None
+    ) -> PendingActionAnswer:
+        answer: dict[str, object] = {
+            "decision": decision,
+            "comment": None if body is None else body.comment,
+        }
+        if isinstance(body, PendingActionApproval) and body.host_scope is not None:
+            answer["host_scope"] = body.host_scope
+        return PendingActionAnswer.model_validate(answer)
 
     @router.post(
         "/{action_id}/approve", response_model=PendingAction, operation_id="approvePendingAction"
@@ -114,7 +137,7 @@ def pending_action_router(*, engine: AsyncEngine, service: PendingActionService)
     async def approve_pending_action(
         request: Request,
         action_id: Annotated[str, Path()],
-        body: Annotated[PendingActionComment | None, Body()] = None,
+        body: Annotated[PendingActionApproval | None, Body()] = None,
     ) -> PendingAction:
         return await _answer(request, action_id, _decided("approve", body))
 
