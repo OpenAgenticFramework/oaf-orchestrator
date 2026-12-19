@@ -117,6 +117,10 @@ PLANTS: dict[str, str] = {
         f"INSERT INTO {SCHEMA}.steps (tenant_id, run_id, step_id, node_id, status, seq) "
         "VALUES (%(tenant)s, %(run)s, 'stp_' || repeat('a', 32), 'planted', 'running', 1)"
     ),
+    # 0004f (OpenAgenticFramework#55): created with the clause, not moved onto it.
+    f"{SCHEMA}.web_access_settings": (
+        f"INSERT INTO {SCHEMA}.web_access_settings (tenant_id, mode) VALUES (%(tenant)s, 'ask')"
+    ),
 }
 
 

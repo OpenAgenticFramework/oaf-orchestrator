@@ -349,14 +349,16 @@ PENDING = "oaf_orchestrator.migrations.versions.0003d_pending_actions"
 LEDGER = "oaf_orchestrator.migrations.versions.0003e_ledger_and_child_waits"
 RUN_SETTINGS = "oaf_orchestrator.migrations.versions.0003l_run_settings_and_caps"
 STEPS = "oaf_orchestrator.migrations.versions.0003r_steps"
+WEB_ACCESS = "oaf_orchestrator.migrations.versions.0004f_web_access"
 
 
 def test_the_purge_empties_exactly_the_tables_it_is_granted() -> None:
     """The DELETEs and the purge owner's grants name the same tables. Whether they are *every*
     tenant table is read from the catalogue by ``tests/db/test_lifecycle.py``.
 
-    The last definition is 0003r's replacement, and the purge owner's grants are 0003e's list plus
-    0003l's two tables plus 0003n's ``run_inputs`` plus 0003r's ``steps``.
+    The last definition is 0004f's replacement, and the purge owner's grants are 0003e's list plus
+    0003l's two tables plus 0003n's ``run_inputs`` plus 0003r's ``steps`` plus 0004f's
+    ``web_access_settings``.
     """
     module = importlib.import_module(LONG_LIVED)
     steps = importlib.import_module(STEPS)
@@ -375,9 +377,12 @@ def test_the_purge_empties_exactly_the_tables_it_is_granted() -> None:
     assert "GRANT SELECT, DELETE ON m09_orchestrator.run_inputs TO oaf_purge" in module.GRANTS
     assert set(steps.PURGED_TABLES) == {*module.PURGED_TABLES, "steps"}
     assert "GRANT SELECT, DELETE ON m09_orchestrator.steps TO oaf_purge" in steps.GRANTS
+    web = importlib.import_module(WEB_ACCESS)
+    assert set(web.PURGED_TABLES) == {*steps.PURGED_TABLES, "web_access_settings"}
+    assert "GRANT SELECT, DELETE ON m09_orchestrator.web_access_settings TO oaf_purge" in web.GRANTS
     body = definitions()["m09_orchestrator.purge_tenant_rows(p_tenant uuid)"].group("body")
     deleted = set(re.findall(r"DELETE FROM m09_orchestrator\.([a-z_]+)", body))
-    assert deleted == set(steps.PURGED_TABLES)
+    assert deleted == set(web.PURGED_TABLES)
     claimed = body.index("oaf.tenant_purge_claimed(p_tenant)")
     assert claimed < body.index("DELETE")
 
@@ -725,7 +730,6 @@ def test_a_workflow_child_wait_resumes_its_parent_whatever_else_is_open() -> Non
     still waits until no other wait and no open action holds its parent."""
     timers = compact(importlib.import_module(TIMERS).ENQUEUE_DUE_WAITS)
     latest = compact(importlib.import_module(CHILDREN_EVENTS).ENQUEUE_DUE_WAITS)
-    assert compact(definitions()["oaf.enqueue_due_waits()"].group("body")) in latest
     assert "SELECT wl.state, wl.step_key INTO v_wait_state, v_step_key" in latest
     assert "AND (v_step_key IS NOT NULL OR (NOT EXISTS (" in latest
     assert "AND wo.state = 'open' AND wo.id <> w.id" in latest
@@ -734,3 +738,60 @@ def test_a_workflow_child_wait_resumes_its_parent_whatever_else_is_open() -> Non
     assert tail == timers[timers.index("-- 5. A run past its parent's deadline") :]
     head = latest[: latest.index("-- 4. Child waits")]
     assert head.replace(" v_step_key text;", "") == timers[: timers.index("-- 4. Child waits")]
+
+
+#: 0004f's changes to A15, each exactly once: (0003w's text, 0004f's text).
+WEB_ACCESS_A15_CHANGES = (
+    ("v_kind text;", "v_kind text; v_host text;"),
+    (
+        "SELECT p.deadline_outcome, p.kind INTO v_outcome, v_kind",
+        "SELECT p.deadline_outcome, p.kind, p.host INTO v_outcome, v_kind, v_host",
+    ),
+    (
+        "IF v_run_status = 'waiting' AND NOT v_unclaimed THEN",
+        "IF v_kind = 'host_access' THEN -- A site card (0004f) never moves its run, whatever the"
+        " run waits for: its host is -- recorded as denied, once, at most 64, and the run is left"
+        " exactly as it is. UPDATE m09_orchestrator.runs AS u SET denied_hosts = u.denied_hosts"
+        " || ARRAY[v_host] WHERE u.tenant_id = a.tenant_id AND u.id = a.run_id AND NOT (v_host ="
+        " ANY(u.denied_hosts)) AND cardinality(u.denied_hosts) < 64; ELSIF v_run_status ="
+        " 'waiting' AND NOT v_unclaimed THEN",
+    ),
+    (
+        "AND po.status = 'open'))) THEN",
+        "AND po.status = 'open' AND po.host IS NULL))) THEN",
+    ),
+)
+
+
+def test_a_site_cards_deadline_records_its_host_and_never_moves_its_run() -> None:
+    """A15 at 0004f: 0003w's body with exactly these changes and nothing else. A ``host_access``
+    card past its deadline takes the first branch, which writes ``denied_hosts`` and no run
+    status, so a run waiting on something else stays waiting; and an open card never keeps a
+    parent from resuming when its child ends."""
+    children = compact(importlib.import_module(CHILDREN_EVENTS).ENQUEUE_DUE_WAITS)
+    latest = compact(importlib.import_module(WEB_ACCESS).ENQUEUE_DUE_WAITS)
+    assert compact(definitions()["oaf.enqueue_due_waits()"].group("body")) in latest
+    expected = children
+    for before, after in WEB_ACCESS_A15_CHANGES:
+        assert expected.count(before) == 1, before
+        expected = expected.replace(before, after)
+    assert latest == expected
+    branch = latest[latest.index("IF v_kind = 'host_access' THEN") :]
+    branch = branch[: branch.index("ELSIF")]
+    assert "status" not in branch.replace("v_run_status", "")
+
+
+def test_a_site_card_never_holds_its_run_and_is_one_per_host() -> None:
+    """0003v's one-open-action index keeps its predicate and leaves host cards out; host cards
+    have their own unique index on (tenant, run, host)."""
+    module = importlib.import_module(WEB_ACCESS)
+    cards = [compact(s) for s in module.CARDS]
+    assert (
+        "CREATE UNIQUE INDEX pending_actions_one_open_per_run ON m09_orchestrator.pending_actions"
+        " (tenant_id, run_id) WHERE status = 'open' AND run_id IS NOT NULL AND ask_key IS NULL"
+        " AND host IS NULL"
+    ) in cards
+    assert (
+        "CREATE UNIQUE INDEX pending_actions_hosts ON m09_orchestrator.pending_actions"
+        " (tenant_id, run_id, host) WHERE host IS NOT NULL"
+    ) in cards
