@@ -68,7 +68,13 @@ async def test_an_admin_session_changes_it_and_only_its_own_workspace(
     by_role(kit, {admin.context().actor.id: "admin"}, monkeypatch)
 
     assert await internal(
-        app_engine, kit, rows, admin, "update_web_access", {"settings": {"mode": "ask"}}
+        app_engine,
+        kit,
+        rows,
+        admin,
+        "update_web_access",
+        {"settings": {"mode": "ask"}},
+        key="web-access-1",
     ) == (200, {"mode": "ask"})
     assert await internal(app_engine, kit, rows, admin, "get_web_access", {}) == (
         200,
@@ -99,7 +105,13 @@ async def test_a_member_below_admin_is_refused_and_nothing_is_stored(
     by_role(kit, {member.context().actor.id: role}, monkeypatch)
 
     status, body = await internal(
-        app_engine, kit, rows, member, "update_web_access", {"settings": {"mode": "ask"}}
+        app_engine,
+        kit,
+        rows,
+        member,
+        "update_web_access",
+        {"settings": {"mode": "ask"}},
+        key="web-access-2",
     )
     assert (status, code(body)) == (403, "auth.forbidden")
     status, body = await public(
@@ -164,7 +176,13 @@ async def test_an_unknown_mode_is_a_validation_error(
     by_role(kit, {admin.context().actor.id: "admin"}, monkeypatch)
 
     status, body = await internal(
-        app_engine, kit, rows, admin, "update_web_access", {"settings": {"mode": "all"}}
+        app_engine,
+        kit,
+        rows,
+        admin,
+        "update_web_access",
+        {"settings": {"mode": "all"}},
+        key="web-access-3",
     )
     assert (status, code(body)) == (422, "request.validation")
     status, body = await public(
