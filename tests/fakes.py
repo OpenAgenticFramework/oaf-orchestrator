@@ -53,6 +53,8 @@ from oaf_kernel.contracts.m06_agents import (
     ChangeClass,
     ConversationTurn,
     FrozenAgent,
+    HostGrant,
+    HostGrantCreate,
     MemorySettings,
     ModelChoice,
     ModelSettings,
@@ -455,6 +457,26 @@ class StubAgents:
 
     #: What each ``approval_view`` call carried besides the draft: (operation, confirmed target).
     served: list[tuple[str, TargetRef]] = field(default_factory=list)
+    #: ``add_host_grant`` (OpenAgenticFramework#55): each stored grant as (answering actor,
+    #: agent, host, from run); and the agents whose grants M06 refuses, as for a person without
+    #: edit rights on them.
+    grants_added: list[tuple[str, str, str, str]] = field(default_factory=list)
+    refuse_grants: set[str] = field(default_factory=set)
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
+        self.log.add("m06", "add_host_grant", f"{request.agent_id}:{request.host}")
+        if request.agent_id in self.refuse_grants:
+            raise ApiError("auth.forbidden", status=403)
+        self.grants_added.append(
+            (ctx.actor.id, request.agent_id, request.host, request.from_run_id)
+        )
+        return HostGrant(
+            agent_id=request.agent_id,
+            host=request.host,
+            granted_by=ctx.actor,
+            granted_at=datetime.now(UTC),
+            from_run_id=request.from_run_id,
+        )
 
     async def approval_view(
         self,

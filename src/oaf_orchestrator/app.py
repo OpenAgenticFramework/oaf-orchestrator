@@ -45,7 +45,14 @@ from oaf_orchestrator.ledger import OperationLedgerService
 from oaf_orchestrator.ledger.routes import ledger_router
 from oaf_orchestrator.pending import PendingActionService
 from oaf_orchestrator.pending.routes import pending_action_router
-from oaf_orchestrator.ports import Agents, ApiCatalogue, ClassifiesChanges, Identity, Threads
+from oaf_orchestrator.ports import (
+    Agents,
+    ApiCatalogue,
+    ClassifiesChanges,
+    HostGrants,
+    Identity,
+    Threads,
+)
 from oaf_orchestrator.run_settings import RunSettingsService, run_settings_router
 from oaf_orchestrator.runs.routes import run_router
 from oaf_orchestrator.runs.service import RunService
@@ -138,6 +145,8 @@ def _pending(settings: Settings, engine: AsyncEngine, service: RunService) -> Pe
         # M05's catalogue_approval_view, for an assistant's catalogue import (#598).
         catalogue=_catalogue(service.tools),
         descriptors=_descriptors(settings),
+        # M06's add_host_grant, for "Always for this agent" (OpenAgenticFramework#55).
+        host_grants=_host_grants(service.agents),
     )
 
 
@@ -165,6 +174,12 @@ def _classifier(client: object) -> ClassifiesChanges | None:
     """The client when it serves ``classify_change`` (the internal clients do), else ``None``,
     which the gate refuses on rather than deciding a change unclassified."""
     return client if hasattr(client, "classify_change") else None
+
+
+def _host_grants(client: object) -> HostGrants | None:
+    """The client when it serves ``add_host_grant`` (the internal client does), else ``None``,
+    which refuses "Always for this agent" rather than answering it with no grant."""
+    return client if hasattr(client, "add_host_grant") else None
 
 
 def _catalogue(client: object) -> ApiCatalogue | None:

@@ -32,6 +32,7 @@ from oaf_orchestrator.engine.worker import ActiveRun
 from oaf_orchestrator.host_access import HOST_ACCESS_DESCRIPTION, HostAccessService
 from oaf_orchestrator.pending import PendingActionService
 from tests.db.support import AGENT_ID, Wiring, start_request, wiring
+from tests.db.test_run_settings import code, public
 from tests.dbfixtures import Credential, Rows
 from tests.fakes import descriptor
 
@@ -104,6 +105,7 @@ def make_world(
         identity=kit.identity,
         descriptors=(descriptor(can_resume=True),),
         agents=kit.agents,
+        host_grants=kit.agents,
     )
     return World(kit, HostAccessService(engine=app_engine), pending, caller, su)
 
@@ -281,3 +283,172 @@ def approve(host_scope: str | None = None) -> PendingActionAnswer:
     if host_scope is not None:
         body["host_scope"] = host_scope
     return PendingActionAnswer.model_validate(body)
+
+
+# --- answering the card -------------------------------------------------------------------------
+
+
+def person(rows: Rows, world: World, kind: str = "session") -> Credential:
+    """Someone of the run's workspace who answers its cards."""
+    return rows.credential(kind, tenant=as_uuid(world.caller.tenant_id))  # type: ignore[arg-type]
+
+
+def reject(host_scope: str | None = None) -> PendingActionAnswer:
+    body: dict[str, Any] = {"decision": "reject"}
+    if host_scope is not None:
+        body["host_scope"] = host_scope
+    return PendingActionAnswer.model_validate(body)
+
+
+async def test_allow_once_answers_allowed_and_stores_no_grant(world: World, rows: Rows) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    await world.pending.answer_pending_action(
+        person(rows, world).context(), asked.action_id, approve()
+    )
+    again = await world.ask(active, "x.example")
+    assert (again.answer, again.action_id) == ("allowed", asked.action_id)
+    assert world.kit.agents.grants_added == []
+    [card] = world.cards(active.run_id)
+    assert card[2:] == ("approved", "session", "once")
+
+
+async def test_allow_always_stores_the_grant_then_answers_allowed(world: World, rows: Rows) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    answerer = person(rows, world)
+    await world.pending.answer_pending_action(
+        answerer.context(), asked.action_id, approve("always")
+    )
+    assert world.kit.agents.grants_added == [
+        (answerer.context().actor.id, AGENT_ID, "x.example", active.run_id)
+    ]
+    assert (await world.ask(active, "x.example")).answer == "allowed"
+    assert world.cards(active.run_id)[0][4] == "always"
+
+
+async def test_always_refused_by_m06_leaves_the_card_open(world: World, rows: Rows) -> None:
+    """Review Focus 3: a person without edit rights on the agent answers Always. M06 refuses,
+    the answer fails, and nothing moved: the card is open, no grant, the box still waits."""
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    world.kit.agents.refuse_grants.add(AGENT_ID)
+    with pytest.raises(ApiError) as raised:
+        await world.pending.answer_pending_action(
+            person(rows, world).context(), asked.action_id, approve("always")
+        )
+    assert raised.value.code == "auth.forbidden"
+    assert world.cards(active.run_id)[0][2:] == ("open", None, None)
+    assert world.kit.agents.grants_added == []
+    assert (await world.ask(active, "x.example")).answer == "pending"
+
+
+async def test_deny_answers_denied_and_records_the_host(world: World, rows: Rows) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    await world.pending.answer_pending_action(
+        person(rows, world).context(), asked.action_id, reject()
+    )
+    assert (await world.ask(active, "x.example")).answer == "denied"
+    shown = await world.kit.service.get_run(world.caller.context(), active.run_id)
+    assert shown.denied_hosts == ("x.example",)
+    assert world.cards(active.run_id)[0][4] is None
+
+
+async def test_host_scope_on_another_kind_or_on_a_reject_is_refused(
+    world: World, rows: Rows
+) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    form = await world.pending.create_pending_action(
+        world.caller.context(),
+        PendingActionCreate.model_validate({"kind": "form", "subject": "s", "description": "d"}),
+    )
+    for action_id, answer in ((form.id, approve("once")), (asked.action_id, reject("once"))):
+        with pytest.raises(ApiError) as raised:
+            await world.pending.answer_pending_action(
+                person(rows, world).context(), action_id, answer
+            )
+        assert raised.value.code == "pending_action.host_scope_invalid"
+    assert world.cards(active.run_id)[0][2] == "open"
+
+
+async def test_always_on_a_workflow_runs_card_is_refused(world: World, rows: Rows) -> None:
+    """A grant is an agent's: a workflow run's card can be allowed once, never always."""
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    world.su.execute(
+        "UPDATE m09_orchestrator.runs SET definition_kind = 'workflow' WHERE id = %s",
+        (as_uuid(active.run_id),),
+    )
+    with pytest.raises(ApiError) as raised:
+        await world.pending.answer_pending_action(
+            person(rows, world).context(), asked.action_id, approve("always")
+        )
+    assert raised.value.code == "pending_action.host_scope_invalid"
+    assert world.kit.agents.grants_added == []
+
+
+async def test_always_through_an_approval_link_is_refused_before_the_link_is_asked(
+    world: World, rows: Rows
+) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    world.kit.log.calls.clear()
+    with pytest.raises(ApiError) as raised:
+        await world.pending.answer_pending_action(
+            person(rows, world, "approval_link").context(), asked.action_id, approve("always")
+        )
+    assert raised.value.code == "auth.forbidden"
+    assert not [c for c in world.kit.log.calls if c[:2] == ("m01", "authorize")]
+    assert world.cards(active.run_id)[0][2] == "open"
+
+
+async def test_an_answer_after_the_deadline_is_expired(world: World, rows: Rows) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    world.su.execute(
+        "UPDATE m09_orchestrator.pending_actions SET deadline = now() - interval '1 minute' "
+        "WHERE id = %s",
+        (as_uuid(asked.action_id),),
+    )
+    with pytest.raises(ApiError) as raised:
+        await world.pending.answer_pending_action(
+            person(rows, world).context(), asked.action_id, approve()
+        )
+    assert raised.value.code == "pending_action.expired"
+
+
+async def test_answering_a_card_leaves_the_run_running(world: World, rows: Rows) -> None:
+    active = await world.running()
+    allowed = await world.ask(active, "a.example")
+    denied = await world.ask(active, "b.example")
+    await world.pending.answer_pending_action(
+        person(rows, world).context(), allowed.action_id, approve()
+    )
+    await world.pending.answer_pending_action(
+        person(rows, world).context(), denied.action_id, reject()
+    )
+    status = world.su.execute(
+        "SELECT status, status_reason FROM m09_orchestrator.runs WHERE id = %s",
+        (as_uuid(active.run_id),),
+    ).fetchone()
+    assert status is not None and tuple(status) == ("running", None)
+
+
+async def test_the_public_approve_takes_a_host_scope(
+    world: World, rows: Rows, app_engine: AsyncEngine
+) -> None:
+    active = await world.running()
+    asked = await world.ask(active, "x.example")
+    answerer = person(rows, world)
+    path = f"/v1/pending-actions/{asked.action_id}/approve"
+    status, body = await public(
+        app_engine, world.kit, rows, answerer, "POST", path, {"host_scope": "sometimes"}
+    )
+    assert (status, code(body)) == (422, "request.validation")
+    status, body = await public(
+        app_engine, world.kit, rows, answerer, "POST", path, {"host_scope": "always"}
+    )
+    assert status == 200, body
+    assert [g[2] for g in world.kit.agents.grants_added] == ["x.example"]

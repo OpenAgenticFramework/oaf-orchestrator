@@ -34,6 +34,8 @@ from oaf_kernel.contracts.m06_agents import (
     ChangeClass,
     ConversationTurn,
     FrozenAgent,
+    HostGrant,
+    HostGrantCreate,
 )
 from oaf_kernel.contracts.m08_workflows import ApprovalView as WorkflowApprovalView
 from oaf_kernel.contracts.m08_workflows import FrozenWorkflow, WorkflowVersionRef
@@ -137,6 +139,14 @@ class ClassifiesChanges(Protocol):
     async def classify_change(
         self, ctx: TenantContext, target_id: str, operation_id: str, body: dict[str, Any]
     ) -> ChangeClass: ...
+
+
+class HostGrants(Protocol):
+    """M06's ``add_host_grant`` (OpenAgenticFramework#55): **Always for this agent** on a
+    ``host_access`` card, stored under the answering person's session, so M06 decides it on that
+    person's edit rights on the agent. Idempotent per (agent, host)."""
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant: ...
 
 
 class AssistantDefinitions(Protocol):

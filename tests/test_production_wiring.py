@@ -649,6 +649,12 @@ def test_the_app_serves_ask_host(tmp_path: Path) -> None:
     assert isinstance(app.state.host_access, HostAccessService)
 
 
+def test_always_for_this_agent_reaches_m06_through_the_production_client(tmp_path: Path) -> None:
+    """OpenAgenticFramework#55: both listeners answer a site card with M06's grant client."""
+    for app in (create_app(_settings(tmp_path)), create_internal_app(_settings(tmp_path))):
+        assert isinstance(app.state.pending._host_grants, AgentsClient)
+
+
 def test_a_listener_with_no_service_token_refuses_to_start(tmp_path: Path) -> None:
     settings = _settings(tmp_path, service_token_file=None)
     with pytest.raises(SettingError, match="OAF_SERVICE_TOKEN_FILE"):
