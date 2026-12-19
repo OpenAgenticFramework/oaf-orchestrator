@@ -256,6 +256,95 @@ async def test_assistant_run_reads_only_runs_its_user_may_see(
     assert {r.id for r in far_list.items} == {far.id}
 
 
+async def test_list_runs_tells_an_assistant_run_apart_and_pages_the_filtered_runs(
+    app_engine, worker_engine, rows: Rows, mint: str
+) -> None:
+    """``definition_kind`` reads the definition, so an assistant run (run kind ``agent``) is
+    filtered apart from an agent's; with ``started_by`` too, both are in the query before the
+    page, so every page but the last is full and the cursor walks the filtered runs in order."""
+    kit: Wiring = wiring(app_engine, worker_engine)
+    builder = rows.credential("session")
+    other = rows.credential("session", tenant=to_uuid(builder.tenant_id, "ten"))
+    builders_assistants: list[str] = []
+    for i in range(5):
+        await kit.service.start_run(builder.context(), start_request(key=f"agent-{i}"))
+        run = await kit.service.start_run(builder.context(), _assistant_start(f"b-{i}", f"cb{i}"))
+        builders_assistants.append(run.id)
+        await kit.service.start_run(other.context(), _assistant_start(f"o-{i}", f"co{i}"))
+    assert (await kit.service.get_run(builder.context(), builders_assistants[0])).kind == "agent"
+
+    pages: list[list[str]] = []
+    cursor: str | None = None
+    for _page in range(10):
+        page = await kit.service.list_runs(
+            builder.context(),
+            RunFilter(definition_kind="assistant", started_by=_user(builder)),
+            PageParams(limit=2, cursor=cursor),
+        )
+        pages.append([r.id for r in page.items])
+        assert all(r.started_by.id == _user(builder) for r in page.items)
+        assert all(r.definition.kind == "assistant" for r in page.items)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert [run for page in pages for run in page] == list(reversed(builders_assistants))
+
+    agents = await kit.service.list_runs(
+        builder.context(), RunFilter(definition_kind="agent"), PageParams(limit=100)
+    )
+    assert len(agents.items) == 5
+    assert {r.definition.kind for r in agents.items} == {"agent"}
+    every_assistant = await kit.service.list_runs(
+        builder.context(), RunFilter(definition_kind="assistant"), PageParams(limit=100)
+    )
+    assert len(every_assistant.items) == 10
+
+
+async def test_a_run_credential_lists_only_runs_get_run_answers_with_the_same_starter(
+    app_engine, worker_engine, rows: Rows, mint: str
+) -> None:
+    """Visibility holds under the new fields and filters: whatever a run credential lists,
+    ``getRun`` answers for it with the same ``started_by``, and a filter naming another user's
+    runs never widens what it sees."""
+    kit: Wiring = wiring(app_engine, worker_engine)
+    builder = rows.credential("session")
+    tenant = to_uuid(builder.tenant_id, "ten")
+    admin = rows.credential("session", tenant=tenant)
+    kit.identity.roles[(builder.tenant_id, _user(admin))] = "admin"
+    kit.identity.roles[(builder.tenant_id, _user(builder))] = "builder"
+    mine = (await kit.service.start_run(builder.context(), start_request(key="mine"))).id
+    theirs = (await kit.service.start_run(admin.context(), start_request(key="theirs"))).id
+    run = await kit.service.start_run(builder.context(), _assistant_start("conv-v"))
+    assistant = _run_credential(rows, builder, run.id).context()
+    plain = _run_credential(rows, builder, mine).context()
+
+    for ctx in (assistant, plain):
+        for filters in (
+            RunFilter(),
+            RunFilter(started_by=_user(admin)),
+            RunFilter(started_by=_user(builder)),
+            RunFilter(definition_kind="agent"),
+            RunFilter(definition_kind="assistant"),
+        ):
+            listed = await kit.service.list_runs(ctx, filters, PageParams(limit=100))
+            assert theirs not in {r.id for r in listed.items}, filters
+            for item in listed.items:
+                assert item.started_by == (await kit.service.get_run(ctx, item.id)).started_by
+
+    by_admin = await kit.service.list_runs(
+        assistant, RunFilter(started_by=_user(admin)), PageParams(limit=100)
+    )
+    assert by_admin.items == []
+    by_builder = await kit.service.list_runs(
+        assistant, RunFilter(started_by=_user(builder)), PageParams(limit=100)
+    )
+    assert {r.id for r in by_builder.items} == {mine, run.id}
+    own = await kit.service.list_runs(plain, RunFilter(definition_kind="agent"), PageParams())
+    assert [r.id for r in own.items] == [mine]
+    assert own.items[0].started_by.id == _user(builder)
+
+
 def _draft_test(
     key: str, snapshot_id: str = "snp_obo_1", *, thread_key: str | None = None
 ) -> StartRunRequest:
