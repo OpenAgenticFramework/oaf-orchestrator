@@ -3357,6 +3357,7 @@ def _summary(row: Any) -> RunSummary:
         test=row.test,
         started_at=row.started_at,
         ended_at=row.ended_at,
+        started_by=Actor(kind=row.started_by_kind, id=row.started_by_id),
     )
 
 

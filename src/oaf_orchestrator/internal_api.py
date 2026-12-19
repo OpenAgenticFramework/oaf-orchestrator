@@ -28,6 +28,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     AnswerPendingActionResponse,
     AppendEventsRequest,
     AppendEventsResponse,
+    AskHostRequest,
+    AskHostResponse,
     AwaitTriggerResponseRequest,
     AwaitTriggerResponseResponse,
     BeginOperationRequest,
@@ -63,6 +65,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     GetStepWorkResponse,
     GetTriggeredRunRequest,
     GetTriggeredRunResponse,
+    GetWebAccessRequest,
+    GetWebAccessResponse,
     ListInputsRequest,
     ListInputsResponse,
     ListPendingActionsRequest,
@@ -78,6 +82,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     ReadEventsRequest,
     ReadEventsResponse,
     ReportBoxStateRequest,
+    ReportHostRefusedRequest,
     ReportStepResultRequest,
     RunExportBatch,
     SendInputRequest,
@@ -90,6 +95,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     StartTriggeredRunResponse,
     UpdateRunSettingsRequest,
     UpdateRunSettingsResponse,
+    UpdateWebAccessRequest,
+    UpdateWebAccessResponse,
 )
 from oaf_kernel.db import current_tenant_context
 from oaf_kernel.errors import ApiError
@@ -396,3 +403,17 @@ class OrchestratorInternal:
     async def set_tenant_run_cap(self, request: SetTenantRunCapRequest) -> Done:
         await self._run_settings.set_tenant_run_cap(caller(), request.workspace_id, request.cap)
         return Done()
+
+    # --- web access (OpenAgenticFramework#55) ---------------------------------------------------
+
+    async def ask_host(self, request: AskHostRequest) -> AskHostResponse:
+        _later("ask_host", "web access Task 5")
+
+    async def report_host_refused(self, request: ReportHostRefusedRequest) -> Done:
+        _later("report_host_refused", "web access Task 5")
+
+    async def get_web_access(self, request: GetWebAccessRequest) -> GetWebAccessResponse:
+        _later("get_web_access", "web access Task 3")
+
+    async def update_web_access(self, request: UpdateWebAccessRequest) -> UpdateWebAccessResponse:
+        _later("update_web_access", "web access Task 3")
