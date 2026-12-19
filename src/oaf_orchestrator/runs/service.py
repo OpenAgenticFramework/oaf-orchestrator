@@ -190,6 +190,7 @@ from oaf_orchestrator.runs.step_tools import resolve_step_tool
 from oaf_orchestrator.runs.steps import PERSON_KINDS, list_run_steps
 from oaf_orchestrator.threads import flush_pending, lock_thread
 from oaf_orchestrator.untrusted import marks_untrusted, needs_pinned_tools
+from oaf_orchestrator.web_access import MODE_AT_START, typed_hosts_at_start
 from oaf_orchestrator.workflow_children import (
     WORKFLOW_MAX_ATTEMPTS,
     WorkflowChildren,
@@ -226,7 +227,7 @@ _COLUMNS = """
     awaited, trigger, started_by_kind, started_by_id, test, summary_only, long_lived,
     untrusted_input_seen, input, output, queued_at, started_at, ended_at, fencing, attempt,
     max_attempts, max_run_time_s, box_id, engine_id, engine_version, engine_image, thread_id,
-    release_generation
+    release_generation, refused_hosts, denied_hosts
 """
 
 _INSERT_RUN = text(
@@ -236,14 +237,16 @@ _INSERT_RUN = text(
           test_snapshot_id, node_id, system_task, status, parent_run_id, root_run_id, awaited,
           started_by_kind, started_by_id, test, summary_only, max_run_time_s, max_attempts,
           input, idempotency_key, engine_id, engine_version, untrusted_input_seen, thread_id,
-          conversation, parent_deadline, trigger, long_lived, release_generation)
+          conversation, parent_deadline, trigger, long_lived, release_generation, web_access,
+          typed_hosts)
     VALUES ((SELECT oaf.current_tenant()), :id, :kind, :definition_kind, :definition_id,
             :definition_version, :test_snapshot_id, :node_id, :system_task, 'queued',
             :parent_run_id, :root_run_id, :awaited, :started_by_kind, :started_by_id, :test,
             :summary_only, :max_run_time_s, :max_attempts, CAST(:input AS jsonb),
             :idempotency_key, :engine_id,
             :engine_version, :untrusted_input_seen, :thread_id, CAST(:conversation AS jsonb),
-            :parent_deadline, CAST(:trigger AS jsonb), :long_lived, :release_generation)
+            :parent_deadline, CAST(:trigger AS jsonb), :long_lived, :release_generation,
+            {MODE_AT_START}, CAST(:typed_hosts AS text[]))
  RETURNING {_COLUMNS}
     """
 )
@@ -931,6 +934,17 @@ class RunService:
                         "engine_id": frozen.engine_id,
                         "engine_version": frozen.engine_version,
                         "untrusted_input_seen": untrusted,
+                        # OpenAgenticFramework#55: the sites the person typed, when they
+                        # started it themselves.
+                        "typed_hosts": typed_hosts_at_start(
+                            ctx,
+                            kind="agent",
+                            trigger=None,
+                            parent_run_id=None,
+                            behalf=behalf is not None,
+                            untrusted=untrusted,
+                            task_input=agent_input,
+                        ),
                         "thread_id": thread_id,
                         "conversation": json.dumps(
                             [turn.model_dump(mode="json") for turn in conversation]
@@ -1097,6 +1111,15 @@ class RunService:
                         "engine_id": None,
                         "engine_version": None,
                         "untrusted_input_seen": untrusted,
+                        "typed_hosts": typed_hosts_at_start(
+                            ctx,
+                            kind="workflow",
+                            trigger=None,
+                            parent_run_id=None,
+                            behalf=behalf is not None,
+                            untrusted=untrusted,
+                            task_input=req.input,
+                        ),
                         "thread_id": None,
                         "conversation": "[]",
                         "parent_deadline": None,
@@ -1289,7 +1312,11 @@ class RunService:
     ) -> Any:
         """Insert the run and its first events, in the start's transaction."""
         generation, assigned = await self._run_generation(conn, ctx, run_id, None)
-        row = (await conn.execute(_INSERT_RUN, {**insert, "release_generation": generation})).one()
+        row = (
+            await conn.execute(
+                _INSERT_RUN, {**insert, "release_generation": generation, "typed_hosts": []}
+            )
+        ).one()
         await conn.execute(_INSERT_SEQ, {"run": row.id})
         events = [
             RunEventIn(
@@ -1482,6 +1509,7 @@ class RunService:
                     _INSERT_RUN,
                     {
                         "release_generation": generation,
+                        "typed_hosts": [],
                         "id": run_uuid,
                         "kind": "agent",
                         "definition_kind": "agent",
@@ -1706,6 +1734,7 @@ class RunService:
                 _INSERT_RUN,
                 {
                     "release_generation": generation,
+                    "typed_hosts": [],
                     "id": run_uuid,
                     "kind": "diagnostic",
                     "definition_kind": DIAGNOSTIC_DEFINITION.kind,
@@ -2040,6 +2069,7 @@ class RunService:
                 _INSERT_RUN,
                 {
                     "release_generation": generation,
+                    "typed_hosts": [],
                     "id": run_uuid,
                     "kind": target.kind,
                     "definition_kind": target.kind,
@@ -3322,6 +3352,8 @@ def _run(row: Any, tenant_id: str) -> Run:
         started_at=row.started_at,
         ended_at=row.ended_at,
         thread_id=row.thread_id,
+        refused_hosts=tuple(row.refused_hosts or ()),
+        denied_hosts=tuple(row.denied_hosts or ()),
     )
 
 

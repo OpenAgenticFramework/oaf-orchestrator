@@ -78,6 +78,7 @@ from oaf_orchestrator.interpreter.frontier import Effect
 from oaf_orchestrator.interpreter.graph import Graph
 from oaf_orchestrator.ports import Agents, Identity, Threads, Workflows
 from oaf_orchestrator.threads import flush_pending, lock_thread
+from oaf_orchestrator.web_access import mode_at_start
 
 if TYPE_CHECKING:
     from oaf_orchestrator.interpreter.interpreter import Interpreter
@@ -111,14 +112,19 @@ _INSERT_RUN = text(
           test_snapshot_id, node_id, status, parent_run_id, root_run_id, awaited, started_by_kind,
           started_by_id, test, summary_only, max_run_time_s, max_attempts, input,
           idempotency_key, engine_id, engine_version, untrusted_input_seen, thread_id,
-          conversation, parent_deadline, long_lived, error_workflow_of, release_generation)
+          conversation, parent_deadline, long_lived, error_workflow_of, release_generation,
+          web_access)
     VALUES ((SELECT oaf.current_tenant()), :id, :run_kind, :kind, :definition_id,
             :definition_version, :test_snapshot_id, :node_id, 'queued', :parent_run_id,
             :root_run_id, :awaited,
             :started_by_kind, :started_by_id, :test, :summary_only, :max_run_time_s, :max_attempts,
             CAST(:input AS jsonb), :id_text, :engine_id, :engine_version, :untrusted, :thread_id,
             CAST(:conversation AS jsonb), :parent_deadline, :long_lived, :error_workflow_of,
-            :release_generation)
+            :release_generation, """
+    # OpenAgenticFramework#55: a child reads its workspace's mode at its own start; it never
+    # keeps typed sites, since no person typed its input.
+    + mode_at_start("run_kind")
+    + """)
     """
 )
 # The shared release lock every write that stores a generation holds (``runs.service``).
