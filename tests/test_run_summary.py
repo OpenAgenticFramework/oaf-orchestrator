@@ -47,6 +47,8 @@ def _row(**changes: Any) -> SimpleNamespace:
         "started_at": datetime(2026, 12, 17, 10, 0, tzinfo=UTC),
         "ended_at": datetime(2026, 12, 17, 10, 1, tzinfo=UTC),
         "thread_id": None,
+        "refused_hosts": [],
+        "denied_hosts": [],
     }
     row.update(changes)
     return SimpleNamespace(**row)
