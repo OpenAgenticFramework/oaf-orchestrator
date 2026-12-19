@@ -161,6 +161,8 @@ _CATALOGUE_IMPORT = (CATALOGUE_TARGET_KIND, CATALOGUE_IMPORT_OPERATION_ID)
 _FIRST_BUILD_ANSWERS = frozenset({"startAgentTestRun", "startWorkflowTestRun"})
 #: Created only by ``begin_operation``, never through ``createPendingAction`` (section 2).
 _LEDGER_KINDS = frozenset({"tool_approval", "unknown_outcome"})
+#: Created only by ``ask_host`` (OpenAgenticFramework#55), never through ``createPendingAction``.
+_ASKED_KINDS = frozenset({"host_access"})
 #: What a run may create for itself (section 2 *Pending actions*).
 _RUN_MAY_CREATE = frozenset({"assistant_change", "workflow_approval", "form"})
 #: A run that can be put in ``waiting`` now: one with no claim, or one whose box is running. A
@@ -305,7 +307,7 @@ class PendingActionService:
         self, ctx: TenantContext, req: PendingActionCreate
     ) -> PendingAction:
         """Create an action; one naming a run puts the run in ``waiting``, in one transaction."""
-        if req.kind in _LEDGER_KINDS:
+        if req.kind in _LEDGER_KINDS or req.kind in _ASKED_KINDS:
             raise error("pending_action.kind_not_allowed", kind=req.kind)
         by_run = ctx.credential == "run"
         if by_run:

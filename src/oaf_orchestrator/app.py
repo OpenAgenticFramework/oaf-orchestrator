@@ -39,6 +39,7 @@ from oaf_orchestrator.diagnostic.definition import with_diagnostic
 from oaf_orchestrator.events import coalescer
 from oaf_orchestrator.events.hub import EventHubs
 from oaf_orchestrator.forwarded import forwarded_context
+from oaf_orchestrator.host_access import HostAccessService
 from oaf_orchestrator.internal_api import OrchestratorInternal
 from oaf_orchestrator.ledger import OperationLedgerService
 from oaf_orchestrator.ledger.routes import ledger_router
@@ -277,6 +278,7 @@ def create_internal_app(
     pending: PendingActionService | None = None,
     ledger: OperationLedgerService | None = None,
     run_settings: RunSettingsService | None = None,
+    host_access: HostAccessService | None = None,
 ) -> FastAPI:
     """The internal listener.
 
@@ -293,6 +295,8 @@ def create_internal_app(
         ledger = _ledger(settings, engine, service)
     if run_settings is None:
         run_settings = _run_settings(engine, service)
+    if host_access is None:
+        host_access = HostAccessService(engine=engine)
     app = FastAPI(
         openapi_url=None, docs_url=None, redoc_url=None, lifespan=_lifespan(clients, engine)
     )
@@ -302,7 +306,11 @@ def create_internal_app(
         "m09",
         1,
         OrchestratorInternal(
-            service=service, pending=pending, ledger=ledger, run_settings=run_settings
+            service=service,
+            pending=pending,
+            ledger=ledger,
+            run_settings=run_settings,
+            host_access=host_access,
         ),
         OrchestratorInternalV1,
         engine=engine,
@@ -315,4 +323,5 @@ def create_internal_app(
     app.state.pending = pending
     app.state.ledger = ledger
     app.state.run_settings = run_settings
+    app.state.host_access = host_access
     return app

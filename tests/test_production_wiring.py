@@ -57,6 +57,7 @@ from oaf_orchestrator.clients import (
 from oaf_orchestrator.diagnostic.definition import with_diagnostic
 from oaf_orchestrator.engine.boxspec import build_box_spec
 from oaf_orchestrator.engine.worker import RunWorker, _refusal_details
+from oaf_orchestrator.host_access import HostAccessService
 from oaf_orchestrator.ledger.gate import OneApprovalGate, ToolResolver
 from oaf_orchestrator.settings import SettingError, Settings
 from oaf_orchestrator.worker_main import build_worker, load_descriptors
@@ -639,6 +640,13 @@ def test_the_listeners_start_from_settings_with_no_injected_client(tmp_path: Pat
         service = app.state.service
         assert isinstance(service._identity, IdentityClient)
         assert isinstance(service._agents, AgentsClient)
+
+
+def test_the_app_serves_ask_host(tmp_path: Path) -> None:
+    """OpenAgenticFramework#55: the internal listener answers the broker's site questions with a
+    host access service, never ``_later``'s ``NotImplementedError``."""
+    app = create_internal_app(_settings(tmp_path))
+    assert isinstance(app.state.host_access, HostAccessService)
 
 
 def test_a_listener_with_no_service_token_refuses_to_start(tmp_path: Path) -> None:
