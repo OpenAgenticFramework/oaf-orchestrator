@@ -93,3 +93,19 @@ def test_only_a_signed_in_persons_own_start_keeps_them(change: dict[str, Any]) -
     assert typed_hosts_at_start(**{**arguments, "kind": "workflow"}) == ["mistral.ai"]
     arguments.update(change)
     assert typed_hosts_at_start(**arguments) == []
+
+
+def test_a_name_idna_would_rewrite_is_not_a_typed_host() -> None:
+    """``faß.de`` and ``fass.de`` are different sites; the older IDNA rules map one onto the
+    other, so a name that does not survive the round trip is left to the card."""
+    assert typed_hosts("see faß.de and https://faß.de/x") == []
+
+
+def test_a_long_word_with_no_site_is_read_in_linear_time() -> None:
+    """A run's input may be long; a run of letters with no ``://`` must not cost quadratic time."""
+    import time
+
+    started = time.monotonic()
+    assert typed_hosts("a" * 200_000) == []
+    assert typed_hosts("a." * 100_000) == []
+    assert time.monotonic() - started < 2.0

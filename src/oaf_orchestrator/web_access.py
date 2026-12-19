@@ -53,7 +53,9 @@ MODE_AT_START = mode_at_start("kind")
 _BROWSING_KINDS = frozenset({"agent", "workflow"})
 
 # ``scheme://`` and everything up to whitespace or a quote: the host is read by ``urlsplit``.
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s<>\"'`]+", re.IGNORECASE)
+# The scheme starts where no scheme character precedes it and is at most 32 long, so a long run of
+# letters with no ``://`` is read once, not once per position (linear, not quadratic, time).
+_URL = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}://[^\s<>\"'`]+", re.IGNORECASE)
 # A bare ``name.tld``: labels of letters, digits and hyphens (any script), a last label of letters
 # only. Not after ``@`` (a mail address names no site) or another name character, not followed by
 # one, so ``a/b``, ``v1.2`` and ``1.2.3.4`` are never read as hosts.
@@ -79,7 +81,12 @@ def _normal(candidate: str) -> str | None:
     if not name:
         return None
     try:
-        name = name.encode("idna").decode("ascii")
+        encoded = name.encode("idna")
+        # The older IDNA rules map some names onto others (``faß.de`` becomes ``fass.de``): a name
+        # that does not come back as itself is not what the person typed, so it is not read.
+        if encoded.decode("idna") != name:
+            return None
+        name = encoded.decode("ascii")
     except UnicodeError:
         return None
     try:
