@@ -241,6 +241,7 @@ class Rows:
         # Children before parents, and the three M9 tables before the credentials that reached
         # them, so a failed test cannot leave a row that makes the next one pass or fail wrongly.
         self.su.execute("DELETE FROM m09_orchestrator.run_settings")
+        self.su.execute("DELETE FROM m09_orchestrator.web_access_settings")
         self.su.execute("DELETE FROM m09_orchestrator.run_cap_overrides")
         # The cap tables refuse any writer but an operator session, the superuser included
         # (0003l's trigger); the reset to the seeded default goes round it, as a restore would.

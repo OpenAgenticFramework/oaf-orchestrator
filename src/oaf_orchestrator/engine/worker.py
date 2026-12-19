@@ -269,7 +269,7 @@ _PINS = text(
     """
     SELECT definition_kind, definition_id, definition_version, test_snapshot_id, node_id,
            engine_id, engine_version, max_run_time_s, status, status_reason, box_id, started_at,
-           release_generation,
+           release_generation, web_access,
            input, untrusted_input_seen, thread_id, conversation, parent_deadline, max_attempts,
            long_lived, test, workspace_snapshot_file_id, workspace_snapshot_digest, max_spend,
            (parent_deadline IS NOT NULL AND parent_deadline <= clock_timestamp())
@@ -1349,6 +1349,8 @@ class RunWorker:
             runner_labels=[],
             run_token=active.claim.run_token,
             engine_spec=None,
+            # OpenAgenticFramework#55: the mode frozen at the start; None is listed_only.
+            web_access=pins.web_access,
         )
 
     async def _agent_spec(self, active: ActiveRun, pins: Any) -> BoxSpec:
@@ -1436,6 +1438,8 @@ class RunWorker:
             connections=connections,
             # 0003z: the cap fixed when the run was queued (an awaited child's, P3S-18).
             spend_cap=pins.max_spend,
+            # OpenAgenticFramework#55: the mode frozen at the start; None is listed_only.
+            web_access=pins.web_access,
         )
 
     async def _assistant_spec(self, active: ActiveRun, pins: Any) -> BoxSpec:
@@ -1515,6 +1519,7 @@ class RunWorker:
             addresses=self._addresses,
             spend_cap=pins.max_spend,
             memory_binding=definition.memory_binding,
+            web_access=pins.web_access,
             # The oaf/assistant copy M15 fixed for this run (oaf-orchestrator#6): the same pin
             # get_run_pins answers, so M05's package_mounts admits it for this run's box.
             packages=package_pins(tool.pin for tool in frozen.tools),

@@ -39,6 +39,7 @@ TENANT_TABLES = (
     "run_idempotency",
     "pending_actions",
     "run_settings",
+    "web_access_settings",
 )
 DEFINER = "m09_orchestrator_definer"
 MIGRATIONS = Path("src/oaf_orchestrator/migrations/versions")

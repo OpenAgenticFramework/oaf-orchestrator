@@ -513,6 +513,10 @@ def plant_every_tenant_table(su: psycopg.Connection, caller: Credential, run_id:
         (tenant,),
     )
     su.execute(
+        "INSERT INTO m09_orchestrator.web_access_settings (tenant_id, mode) VALUES (%s, 'ask')",
+        (tenant,),
+    )
+    su.execute(
         "INSERT INTO m09_orchestrator.run_inputs (tenant_id, run_id, seq, payload) "
         "VALUES (%s, %s, 1, '{}')",
         (tenant, as_uuid(run_id)),

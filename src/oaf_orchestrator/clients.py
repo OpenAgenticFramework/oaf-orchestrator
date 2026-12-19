@@ -75,6 +75,8 @@ from oaf_kernel.contracts.m06_agents import (
     FrozenAgent,
     GetFrozenRequest,
     GetTestSnapshotRequest,
+    HostGrant,
+    HostGrantCreate,
     LoadConversationRequest,
     OpenThreadRequest,
 )
@@ -232,6 +234,12 @@ class AgentsClient:
         )
         with bind_credential(ctx):
             return (await self._client.approval_view(request)).view
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
+        """M06's ``add_host_grant`` (OpenAgenticFramework#55) under the answering person's
+        session. Keyed by the card it answers: M06 stores one grant per agent and host anyway."""
+        with bind_credential(ctx), idempotency_key(f"{request.from_run_id}:{request.host}:grant"):
+            return await self._client.add_host_grant(request)
 
     async def classify_change(
         self, ctx: TenantContext, target_id: str, operation_id: str, body: dict[str, Any]

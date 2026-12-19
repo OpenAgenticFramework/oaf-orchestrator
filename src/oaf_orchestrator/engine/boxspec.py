@@ -56,7 +56,7 @@ from oaf_kernel.contracts.m06_agents import (
     PinnedAgentTool,
 )
 from oaf_kernel.contracts.m07_engines import BoxRoute, EngineDescriptor, MemoryBinding
-from oaf_kernel.contracts.m09_orchestrator import PackagePin
+from oaf_kernel.contracts.m09_orchestrator import PackagePin, WebAccessMode
 from oaf_kernel.contracts.m10_runner import (
     DEFAULT_WORKSPACE_MB,
     BoxSpec,
@@ -216,6 +216,7 @@ def build_box_spec(
     connections: ConnectionRoutes | None = None,
     spend_cap: Decimal | None = None,
     memory_binding: MemoryBinding | None = None,
+    web_access: WebAccessMode | None = None,
 ) -> BoxSpec:
     """The spec for this run's agent box, at this claim's generation.
 
@@ -282,6 +283,8 @@ def build_box_spec(
         workspace_snapshot=workspace_snapshot,
         model_calls_used=model_calls_used,
         input_seq=input_seq,
+        # OpenAgenticFramework#55: the run's frozen mode, for the broker; None is listed_only.
+        web_access=web_access,
         engine_spec=engine_spec(
             run_id=run_id,
             frozen=frozen,

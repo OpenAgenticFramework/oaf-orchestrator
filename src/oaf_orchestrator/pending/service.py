@@ -49,6 +49,13 @@ that names a run holds the run in ``waiting`` until it is answered or its deadli
   combination as well.
 * **One open connection form per assistant run and kind** (OpenAgenticFramework#667): a repeat is
   answered with the open one.
+* **A site card** (``host_access``, OpenAgenticFramework#55) is made by ``ask_host`` alone and
+  never holds its run: answering it neither resumes nor moves the run. Approving it takes
+  ``host_scope`` (``once`` when none; ``always`` stores a grant on the agent through M06's
+  ``add_host_grant`` under the answering session, before the answer is written, so a refusal
+  leaves the card open). ``always`` needs a session and an agent run's card; ``host_scope``
+  anywhere else is ``pending_action.host_scope_invalid``. A denied card's host is recorded in
+  ``runs.denied_hosts``.
 * **A deadline is in the future and within the run's time limit**
   (``pending_action.deadline_invalid``): the run's time counts from its first claim and a wait
   does not stop it.
@@ -72,6 +79,7 @@ from typing import Any
 from jsonschema import Draft202012Validator, SchemaError
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import Target, TargetRef, serving_operation
+from oaf_kernel.contracts.m06_agents import HostGrantCreate
 from oaf_kernel.contracts.m07_engines import EngineDescriptor, get_engine
 from oaf_kernel.contracts.m08_workflows import TRIGGERS_OPERATIONS
 from oaf_kernel.contracts.m09_orchestrator import (
@@ -120,9 +128,11 @@ from oaf_orchestrator.ports import (
     Agents,
     ApiCatalogue,
     AssistantDefinitions,
+    HostGrants,
     Identity,
     Workflows,
 )
+from oaf_orchestrator.web_access import record_host_sql
 
 __all__ = ["ANSWER_ACTION", "PendingActionService"]
 
@@ -161,6 +171,8 @@ _CATALOGUE_IMPORT = (CATALOGUE_TARGET_KIND, CATALOGUE_IMPORT_OPERATION_ID)
 _FIRST_BUILD_ANSWERS = frozenset({"startAgentTestRun", "startWorkflowTestRun"})
 #: Created only by ``begin_operation``, never through ``createPendingAction`` (section 2).
 _LEDGER_KINDS = frozenset({"tool_approval", "unknown_outcome"})
+#: Created only by ``ask_host`` (OpenAgenticFramework#55), never through ``createPendingAction``.
+_ASKED_KINDS = frozenset({"host_access"})
 #: What a run may create for itself (section 2 *Pending actions*).
 _RUN_MAY_CREATE = frozenset({"assistant_change", "workflow_approval", "form"})
 #: A run that can be put in ``waiting`` now: one with no claim, or one whose box is running. A
@@ -197,7 +209,7 @@ _OPEN_CONNECTION_FORM = text(
 # or lapsed with its worker) has no box to stop: an answer may queue it at once.
 _RUN_STATUS_LOCKED = text(
     """
-    SELECT status, status_reason,
+    SELECT status, status_reason, definition_kind, definition_id,
            (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
              AS unclaimed
       FROM m09_orchestrator.runs WHERE id = :id FOR UPDATE
@@ -238,7 +250,8 @@ _ANSWER = text(
     UPDATE m09_orchestrator.pending_actions
        SET status = :status, answered_by_kind = :by_kind, answered_by_actor_kind = :actor_kind,
            answered_by_actor_id = :actor_id, comment = :comment,
-           form_values = CAST(:form_values AS jsonb), answered_at = now()
+           form_values = CAST(:form_values AS jsonb), answered_at = now(),
+           host_scope = :host_scope
      WHERE id = :id AND status = 'open'
  RETURNING {COLUMNS}
     """
@@ -280,8 +293,13 @@ class PendingActionService:
         workflows: Workflows | None = None,
         assistant: AssistantDefinitions | None = None,
         catalogue: ApiCatalogue | None = None,
+        host_grants: HostGrants | None = None,
     ) -> None:
         self._engine = engine
+        #: M06's ``add_host_grant``, for **Always for this agent** on a ``host_access`` card
+        #: (OpenAgenticFramework#55). ``None`` refuses ``always`` rather than answering it
+        #: without the grant it promises.
+        self._host_grants = host_grants
         #: M05's ``catalogue_approval_view``, for an ``assistant_change`` that confirms a catalogue
         #: import (OpenAgenticFramework#598); ``None`` refuses it, as for the other two.
         self._catalogue = catalogue
@@ -305,7 +323,7 @@ class PendingActionService:
         self, ctx: TenantContext, req: PendingActionCreate
     ) -> PendingAction:
         """Create an action; one naming a run puts the run in ``waiting``, in one transaction."""
-        if req.kind in _LEDGER_KINDS:
+        if req.kind in _LEDGER_KINDS or req.kind in _ASKED_KINDS:
             raise error("pending_action.kind_not_allowed", kind=req.kind)
         by_run = ctx.credential == "run"
         if by_run:
@@ -415,6 +433,7 @@ class PendingActionService:
                             "actor_id": waiver[0],
                             "comment": None,
                             "form_values": None,
+                            "host_scope": None,
                         },
                     )
                 ).one()
@@ -697,6 +716,12 @@ class PendingActionService:
         if ctx.credential == "run":
             # A run never answers a pending action (R12): not its own, not another's.
             raise ApiError("auth.forbidden", status=403)
+        if answer.host_scope is not None and answer.decision != "approve":
+            raise error("pending_action.host_scope_invalid")
+        if answer.host_scope == "always" and ctx.credential != "session":
+            # A grant changes the agent for good: a signed-in person's own answer only, refused
+            # before a link is asked about, so no link is spent on it.
+            raise ApiError("auth.forbidden", status=403)
         link_operation: str | None = None
         if ctx.credential == "approval_link":
             # R16: a chat or email link answers only its own action, only for its recipient, and
@@ -756,6 +781,7 @@ class PendingActionService:
             ):
                 # A human node's form becomes its submitted values: an approval carries none.
                 raise error("pending_action.form_invalid")
+            host_scope = await self._host_scope(ctx, row, run, answer)
             if link_operation is not None:
                 # The answer itself is asked last, before anything is written: an answer M1
                 # admits spends the link in M1, outside this transaction, so a refusal raised
@@ -774,10 +800,27 @@ class PendingActionService:
                         "actor_id": ctx.actor.id,
                         "comment": answer.comment,
                         "form_values": _json(answer.form_values),
+                        "host_scope": host_scope,
                     },
                 )
             ).one()
-            if row.run_id is not None:
+            if row.kind == "host_access" and row.run_id is not None:
+                # A site card never holds its run: its answer moves nothing but the card, and a
+                # deny is remembered on the run.
+                run_id = from_uuid(row.run_id, "run")
+                if status == "rejected":
+                    await conn.execute(
+                        record_host_sql("denied_hosts"),
+                        {"run": str(row.run_id), "host": row.host},
+                    )
+                await insert_events(
+                    conn,
+                    ctx.tenant_id,
+                    run_id,
+                    [action_event(status, action_id, row.kind, run_id, ctx.actor)],
+                    ctx.actor,
+                )
+            elif row.run_id is not None:
                 run_id = from_uuid(row.run_id, "run")
                 events = [action_event(status, action_id, row.kind, run_id, ctx.actor)]
                 if row.kind == "assistant_change" and status == "approved":
@@ -801,6 +844,34 @@ class PendingActionService:
                             _REQUEST_RESUME, {"id": str(row.run_id), "reason": RESUME_REQUESTED}
                         )
             return action_view(answered)
+
+    async def _host_scope(
+        self, ctx: TenantContext, row: Any, run: Any, answer: PendingActionAnswer
+    ) -> str | None:
+        """The ``host_scope`` the answer stores, after its checks; for ``always`` the grant is
+        stored here, before the answer is written, so M06's refusal leaves the card open."""
+        if row.kind != "host_access":
+            if answer.host_scope is not None:
+                raise error("pending_action.host_scope_invalid")
+            return None
+        if answer.decision != "approve":
+            return None
+        if answer.host_scope != "always":
+            return "once"
+        if run is None or run.definition_kind != "agent":
+            # A grant is an agent's: a workflow run's card is allowed for the run only.
+            raise error("pending_action.host_scope_invalid")
+        if self._host_grants is None:
+            raise ApiError("auth.forbidden", status=403)
+        await self._host_grants.add_host_grant(
+            ctx,
+            HostGrantCreate(
+                agent_id=run.definition_id,
+                host=row.host,
+                from_run_id=from_uuid(row.run_id, "run"),
+            ),
+        )
+        return "always"
 
     async def consume_approved_action(
         self, ctx: TenantContext, action_id: str, call: ConfirmedCall, content_hash: str
