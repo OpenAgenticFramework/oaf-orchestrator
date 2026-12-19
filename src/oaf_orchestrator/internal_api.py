@@ -413,7 +413,9 @@ class OrchestratorInternal:
         _later("report_host_refused", "web access Task 5")
 
     async def get_web_access(self, request: GetWebAccessRequest) -> GetWebAccessResponse:
-        _later("get_web_access", "web access Task 3")
+        found = await self._run_settings.get_web_access(caller())
+        return GetWebAccessResponse(mode=found.mode)
 
     async def update_web_access(self, request: UpdateWebAccessRequest) -> UpdateWebAccessResponse:
-        _later("update_web_access", "web access Task 3")
+        stored = await self._run_settings.update_web_access(caller(), request.settings)
+        return UpdateWebAccessResponse(mode=stored.mode)

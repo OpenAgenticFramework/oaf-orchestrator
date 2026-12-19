@@ -12,6 +12,11 @@ declaration's ``get_run_settings``, ``update_run_settings``, ``set_default_run_c
 * ``updateRunSettings`` -- changing it is a workspace setting, so M01 decides it on
   ``tenancy.manage`` (minimum role **admin**). The change recomputes ``retain_until`` of the
   tenant's ended runs from the new period, in the same transaction.
+* ``getWebAccess`` and ``updateWebAccess`` (OpenAgenticFramework#55) -- the workspace's web access
+  mode, its own table so a client that knows only retention never changes it. Any ``session`` or
+  ``api_key`` reads it; a workspace with no row reads ``listed_only``, today's behaviour. Only a
+  ``session`` changes it, and M01 decides that on ``tenancy.manage`` as for retention: which sites
+  agents reach is a person's decision, signed in, never an API key's. Runs read it at their start.
 * ``setDefaultRunCap`` and ``setWorkspaceRunCap`` -- the installation operator only, and only a
   ``session``. Checked twice: here, by asking M01's A46 ``oaf.current_credential_is_operator()``
   about the credential the transaction is scoped to, and again by the tables' own trigger (0003l),
@@ -41,6 +46,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     MAX_ITEM_REFERENCE_THRESHOLD_MB,
     MAX_RUN_CAP,
     RunSettings,
+    WebAccessMode,
+    WebAccessSettings,
 )
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
@@ -58,6 +65,7 @@ __all__ = [
     "DefaultRunCapBody",
     "RetentionBody",
     "RunSettingsService",
+    "WebAccessBody",
     "WorkspaceRunCapBody",
     "run_settings_router",
 ]
@@ -89,6 +97,16 @@ _PUT = text(
 _RETAIN = text(
     "UPDATE m09_orchestrator.runs SET retain_until = ended_at + make_interval(days => :days) "
     "WHERE ended_at IS NOT NULL"
+)
+_GET_WEB_ACCESS = text(
+    "SELECT mode FROM m09_orchestrator.web_access_settings "
+    "WHERE tenant_id = (SELECT oaf.current_tenant())"
+)
+_PUT_WEB_ACCESS = text(
+    "INSERT INTO m09_orchestrator.web_access_settings (tenant_id, mode) "
+    "VALUES ((SELECT oaf.current_tenant()), :mode) "
+    "ON CONFLICT (tenant_id) DO UPDATE SET mode = EXCLUDED.mode, updated_at = now() "
+    "RETURNING mode"
 )
 _IS_OPERATOR = text("SELECT COALESCE(oaf.current_credential_is_operator(), false)")
 _SET_DEFAULT = text(
@@ -177,6 +195,26 @@ class RunSettingsService:
             item_reference_threshold_mb=stored.item_reference_threshold_mb,
         )
 
+    async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
+        """The workspace's web access mode; ``listed_only`` when it never set one."""
+        if ctx.credential not in _READERS:
+            raise _forbidden()
+        async with joined_or_new(self._engine, ctx) as conn:
+            mode = (await conn.execute(_GET_WEB_ACCESS)).scalar_one_or_none()
+        return WebAccessSettings() if mode is None else WebAccessSettings(mode=mode)
+
+    async def update_web_access(
+        self, ctx: TenantContext, settings: WebAccessSettings
+    ) -> WebAccessSettings:
+        """Change the mode, for runs started after it. A session, then M01's role, then the write
+        (the retention method's order)."""
+        if ctx.credential != "session":
+            raise _forbidden()
+        await self._identity.authorize(ctx, MANAGE_ACTION)
+        async with joined_or_new(self._engine, ctx) as conn:
+            mode = (await conn.execute(_PUT_WEB_ACCESS, {"mode": settings.mode})).scalar_one()
+        return WebAccessSettings(mode=mode)
+
     async def set_default_run_cap(self, ctx: TenantContext, cap: int) -> int:
         """The installation default per-tenant cap on runs going at once."""
         async with joined_or_new(self._engine, ctx) as conn:
@@ -235,6 +273,14 @@ class RetentionBody(BaseModel):
     item_reference_threshold_mb: StrictInt | None = None
 
 
+class WebAccessBody(BaseModel):
+    """``getWebAccess`` and ``updateWebAccess``: ``{mode}``, one of the four modes, required."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    mode: WebAccessMode
+
+
 class DefaultRunCapBody(BaseModel):
     """``setDefaultRunCap``: ``{cap}``; the range is a 400."""
 
@@ -252,7 +298,7 @@ class WorkspaceRunCapBody(BaseModel):
 
 
 def run_settings_router(*, engine: AsyncEngine, service: RunSettingsService) -> APIRouter:
-    """``/v1/settings/runs`` and the two operator run-cap routes."""
+    """``/v1/settings/runs``, ``/v1/settings/web-access`` and the two operator run-cap routes."""
     router = APIRouter(prefix="/v1", tags=["run-settings"])
 
     @router.get("/settings/runs", response_model=RetentionBody, operation_id="getRunSettings")
@@ -276,6 +322,22 @@ def run_settings_router(*, engine: AsyncEngine, service: RunSettingsService) -> 
             retention_days=stored.retention_days,
             item_reference_threshold_mb=stored.item_reference_threshold_mb,
         )
+
+    @router.get("/settings/web-access", response_model=WebAccessBody, operation_id="getWebAccess")
+    async def get_web_access(request: Request) -> WebAccessBody:
+        async with gateway_call(request, engine) as (_conn, ctx):
+            found = await service.get_web_access(ctx)
+        return WebAccessBody(mode=found.mode)
+
+    @router.put(
+        "/settings/web-access", response_model=WebAccessBody, operation_id="updateWebAccess"
+    )
+    async def update_web_access(
+        request: Request, body: Annotated[WebAccessBody, Body()]
+    ) -> WebAccessBody:
+        async with gateway_call(request, engine) as (_conn, ctx):
+            stored = await service.update_web_access(ctx, WebAccessSettings(mode=body.mode))
+        return WebAccessBody(mode=stored.mode)
 
     @router.put(
         "/operator/run-cap", response_model=DefaultRunCapBody, operation_id="setDefaultRunCap"
