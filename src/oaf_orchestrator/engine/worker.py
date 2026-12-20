@@ -387,6 +387,25 @@ _LAST_WAIT_KIND = text(
 # The run's thread and input, read at its end: the thread to lock before the terminal write, and
 # the input the user turn is rendered from.
 _THREAD_OF = text("SELECT thread_id, input FROM m09_orchestrator.runs WHERE id = :id")
+
+#: The engine's code for an agent that stopped without finishing (M07 section 5).
+_GAVE_UP = "engine.gave_up"
+#: M05's refusal of a host the agent may not reach. When it is why the agent stopped, it is the
+#: run's reason, so the person is told the site is not on the agent's list rather than to try again
+#: and report a fault (OpenAgenticFramework#180).
+_HOST_NOT_ALLOWED = "tool.host_not_allowed"
+# Whether a site was refused in this run: a web tool call refused with ``tool.host_not_allowed``
+# (any mode), or a host the broker refused or a person denied (``refused_hosts``, ``denied_hosts``).
+_SITE_REFUSED = text(
+    """
+    SELECT cardinality(r.refused_hosts) > 0 OR cardinality(r.denied_hosts) > 0
+           OR EXISTS (SELECT 1 FROM m09_orchestrator.run_events AS e
+                       WHERE e.run_id = r.id AND e.type = 'run.tool_call.completed'
+                         AND e.payload -> 'error' ->> 'code' = :code)
+      FROM m09_orchestrator.runs AS r
+     WHERE r.id = :id
+    """
+)
 # The terminal write. On ``succeeded`` a run with a thread also owes its append, flagged in this
 # same transaction (S30-2), so a start that takes the thread's lock after it finds the flag.
 # Fenced on the claim being current, not only on its generation: the lease reaper (A21) and a
@@ -2204,6 +2223,12 @@ class RunWorker:
         run_uuid = str(to_uuid(active.run_id, "run"))
         async with scoped_transaction(self._engine, active.ctx) as conn:
             mine = (await conn.execute(_THREAD_OF, {"id": run_uuid})).one_or_none()
+            if status == "failed" and reason == _GAVE_UP:
+                refused = await conn.execute(
+                    _SITE_REFUSED, {"id": run_uuid, "code": _HOST_NOT_ALLOWED}
+                )
+                if refused.scalar_one_or_none():
+                    reason = _HOST_NOT_ALLOWED
             thread_id: str | None = None if mine is None else mine.thread_id
             if thread_id is not None:
                 # S30-2: every terminal transition of a run with a thread holds the thread's lock

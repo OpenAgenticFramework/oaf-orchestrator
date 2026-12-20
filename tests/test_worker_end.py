@@ -98,6 +98,8 @@ class _Database:
     model_call_reads: int = 0
     #: The output the terminal update wrote, decoded (``None`` when it wrote none).
     terminal_output: dict[str, Any] | None = None
+    #: Whether a site was refused in the run (``_SITE_REFUSED``, OpenAgenticFramework#180).
+    site_refused: bool = False
 
 
 class _FakeConnection:
@@ -153,6 +155,8 @@ class _FakeConnection:
                 input_seq=None, started_at=None, run_calls=self.db.model_calls, input_calls=0
             )
             return SimpleNamespace(one=lambda: row)
+        if statement is worker_module._SITE_REFUSED:
+            return SimpleNamespace(scalar_one_or_none=lambda: self.db.site_refused)
         if statement is worker_module._LAST_BOX:
             return SimpleNamespace(scalar_one_or_none=lambda: self.db.last_box)
         if statement is worker_module._THREAD_OF:
