@@ -301,6 +301,98 @@ async def test_list_runs_tells_an_assistant_run_apart_and_pages_the_filtered_run
     assert len(every_assistant.items) == 10
 
 
+async def test_list_runs_filters_on_definition_kind_and_started_by(
+    app_engine, worker_engine, rows: Rows, mint: str
+) -> None:
+    """Section 7 (M9 amendment 2026-12-17): an assistant run is selected by
+    ``definition_kind="assistant"`` and not by ``agent``; ``started_by`` selects one actor's runs;
+    the two filters combine; a filtered page holds ``limit`` rows and its cursor resumes without gap
+    or duplicate.
+
+    Two actors each start agent and assistant runs, interleaved, so a filter applied to a page
+    instead of the query would leave short pages and the walk would not be the filtered runs."""
+    kit: Wiring = wiring(app_engine, worker_engine)
+    builder = rows.credential("session")
+    other = rows.credential("session", tenant=to_uuid(builder.tenant_id, "ten"))
+    ctx = builder.context()
+    agents: dict[str, list[str]] = {_user(builder): [], _user(other): []}
+    assistants: dict[str, list[str]] = {_user(builder): [], _user(other): []}
+    for i in range(5):
+        for who in (builder, other):
+            starter = who.context()
+            run = await kit.service.start_run(starter, start_request(key=f"a-{_user(who)}-{i}"))
+            agents[_user(who)].append(run.id)
+            run = await kit.service.start_run(
+                starter, _assistant_start(f"s-{_user(who)}-{i}", f"c-{_user(who)}-{i}")
+            )
+            assistants[_user(who)].append(run.id)
+    every_agent = {r for ids in agents.values() for r in ids}
+    every_assistant = {r for ids in assistants.values() for r in ids}
+    assert (await kit.service.get_run(ctx, next(iter(every_assistant)))).kind == "agent"
+
+    async def listed(filters: RunFilter) -> set[str]:
+        page = await kit.service.list_runs(ctx, filters, PageParams(limit=100))
+        assert page.next_cursor is None
+        return {r.id for r in page.items}
+
+    async def walk(filters: RunFilter, limit: int) -> list[list[str]]:
+        pages: list[list[str]] = []
+        cursor: str | None = None
+        for _page in range(20):
+            page = await kit.service.list_runs(ctx, filters, PageParams(limit=limit, cursor=cursor))
+            pages.append([r.id for r in page.items])
+            cursor = page.next_cursor
+            if cursor is None:
+                return pages
+        raise AssertionError("the cursor never ended")
+
+    # An assistant run is selected by definition_kind="assistant" and not by agent.
+    assert await listed(RunFilter(definition_kind="assistant")) == every_assistant
+    assert await listed(RunFilter(definition_kind="agent")) == every_agent
+    assert await listed(RunFilter(agent_id=AGENT_ID)) == every_agent
+    assert await listed(RunFilter(agent_id="assistant")) == set()
+
+    # started_by selects one actor's runs.
+    for who in (builder, other):
+        mine = set(agents[_user(who)]) | set(assistants[_user(who)])
+        assert await listed(RunFilter(started_by=_user(who))) == mine
+    assert await listed(RunFilter(started_by="usr_nobody")) == set()
+
+    # The two filters combine.
+    for who in (builder, other):
+        assert await listed(RunFilter(definition_kind="assistant", started_by=_user(who))) == set(
+            assistants[_user(who)]
+        )
+        assert await listed(RunFilter(definition_kind="agent", started_by=_user(who))) == set(
+            agents[_user(who)]
+        )
+
+    # A filtered page holds `limit` rows and the cursor resumes without gap or duplicate.
+    queued = {  # oldest first: the starts above alternate builder, other, agent, assistant
+        _user(who): [
+            r for pair in zip(agents[_user(who)], assistants[_user(who)], strict=True) for r in pair
+        ]
+        for who in (builder, other)
+    }
+    for filters, want in (
+        (RunFilter(definition_kind="assistant"), None),
+        (RunFilter(started_by=_user(builder)), queued[_user(builder)]),
+        (
+            RunFilter(definition_kind="assistant", started_by=_user(other)),
+            assistants[_user(other)],
+        ),
+    ):
+        pages = await walk(filters, 3)
+        flat = [run for page in pages for run in page]
+        assert len(flat) == len(set(flat)), "no duplicate"
+        assert all(len(page) == 3 for page in pages[:-1]), "every page but the last is full"
+        assert 0 < len(pages[-1]) <= 3
+        if want is None:
+            assert set(flat) == every_assistant
+        else:
+            assert flat == list(reversed(want)), "no gap, newest first"
+
+
 async def test_a_run_credential_lists_only_runs_get_run_answers_with_the_same_starter(
     app_engine, worker_engine, rows: Rows, mint: str
 ) -> None:

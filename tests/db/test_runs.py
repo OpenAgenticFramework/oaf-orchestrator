@@ -145,10 +145,12 @@ async def test_list_runs_filters_by_status_and_agent(app_engine, worker_engine, 
     assert other_agent.items == []
 
 
-async def test_list_runs_says_who_started_each_run_as_get_run_does(
+async def test_list_runs_row_started_by_is_get_runs_started_by(
     app_engine, worker_engine, rows: Rows
 ) -> None:
-    """``RunSummary.started_by`` is ``Run.started_by``, read from the same row in the one query."""
+    """Section 7 (M9 amendment 2026-12-17): every listed row's ``started_by`` equals ``getRun``'s
+    for that run, for runs started by two different actors. ``RunSummary.started_by`` is
+    ``Run.started_by``, read from the same row in the one query."""
     first = rows.credential("session")
     second = rows.credential("session", tenant=to_uuid(first.tenant_id, "ten"))
     kit = wiring(app_engine, worker_engine)
