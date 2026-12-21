@@ -65,5 +65,7 @@
 # private builds that are no longer in the registry.
 # Now the oaf-api main image at 96c6f6c (image run 50543444790): oaf-api#151, the guard pins for
 # 0004f (web access, OpenAgenticFramework#55).
-image=ghcr.io/openagenticframework/oaf-api@sha256:abc9c4d3179fc63dde18e834a1fae09425e71229e2c06461a5d976a65449863a
-commit=96c6f6c49719afd6a8393ec9b6414b6a494110a7
+# Now the oaf-api main image at 467a32f: oaf-api#158, the guard knows 0004g (the web access
+# backfill, OpenAgenticFramework#176).
+image=ghcr.io/openagenticframework/oaf-api@sha256:be514a5ee7e6f6869b1ce954020b8009a4a025619c81cc895084c9aaea2306c8
+commit=467a32f1188e42c551179213bb973b9855859a07
