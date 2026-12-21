@@ -283,7 +283,8 @@ def build_box_spec(
         workspace_snapshot=workspace_snapshot,
         model_calls_used=model_calls_used,
         input_seq=input_seq,
-        # OpenAgenticFramework#55: the run's frozen mode, for the broker; None is listed_only.
+        # OpenAgenticFramework#55: the run's frozen mode, for the broker. None (a kind that never
+        # browses, or a run started before 0004g in a workspace with no row) is listed_only.
         web_access=web_access,
         engine_spec=engine_spec(
             run_id=run_id,

@@ -256,6 +256,7 @@ class Rows:
         self.su.execute("DELETE FROM m09_orchestrator.run_events")
         self.su.execute("DELETE FROM m09_orchestrator.run_seq")
         self.su.execute("DELETE FROM m09_orchestrator.steps")
+        self.su.execute("DELETE FROM m09_orchestrator.run_inputs")
         self.su.execute("DELETE FROM m09_orchestrator.runs")
         self.su.execute("DELETE FROM m01_identity.run_scopes")
         self.su.execute("DELETE FROM m09_orchestrator.oaf_internal_idempotency")

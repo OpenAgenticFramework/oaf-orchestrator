@@ -54,14 +54,20 @@ async def test_a_run_freezes_the_mode_at_start(
     assert row(su, second.id)[0] == "none"
 
 
-async def test_a_workspace_with_no_row_starts_runs_with_null(
+async def test_a_workspace_with_no_row_starts_runs_on_ask(
     app_engine: AsyncEngine, worker_engine: AsyncEngine, rows: Rows, su: psycopg.Connection
 ) -> None:
+    """OpenAgenticFramework#176: a workspace that never chose (only one created after 0004g) is
+    on ``ask``, and its run freezes it; no row is written for it."""
     caller, other = rows.credential("session"), rows.credential("session")
     set_mode(su, other.tenant_id, "any_public")  # another workspace's choice is not this one's
     kit = wiring(app_engine, worker_engine)
     run = await kit.service.start_run(caller.context(), start_request())
-    assert row(su, run.id) == (None, [])
+    assert row(su, run.id) == ("ask", [])
+    assert su.execute(
+        "SELECT count(*) FROM m09_orchestrator.web_access_settings WHERE tenant_id = %s",
+        (as_uuid(caller.tenant_id),),
+    ).fetchone() == (0,)
 
 
 async def test_a_diagnostic_run_never_reads_it(
@@ -123,7 +129,14 @@ async def test_the_box_carries_the_runs_mode(
     assert await kit.worker.claim_and_start() is not None
     assert kit.runner.specs[-1].web_access == "ask"
 
+    listed_caller = rows.credential("session")
+    set_mode(su, listed_caller.tenant_id, "listed_only")
+    await kit.service.start_run(listed_caller.context(), start_request(key="listed"))
+    assert await kit.worker.claim_and_start() is not None
+    assert kit.runner.specs[-1].web_access == "listed_only"
+
+    # A workspace with no row (OpenAgenticFramework#176): its run froze ``ask``.
     plain_caller = rows.credential("session")
     await kit.service.start_run(plain_caller.context(), start_request(key="plain"))
     assert await kit.worker.claim_and_start() is not None
-    assert kit.runner.specs[-1].web_access is None
+    assert kit.runner.specs[-1].web_access == "ask"
