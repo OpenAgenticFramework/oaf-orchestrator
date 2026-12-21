@@ -14,7 +14,8 @@ declaration's ``get_run_settings``, ``update_run_settings``, ``set_default_run_c
   tenant's ended runs from the new period, in the same transaction.
 * ``getWebAccess`` and ``updateWebAccess`` (OpenAgenticFramework#55) -- the workspace's web access
   mode, its own table so a client that knows only retention never changes it. Any ``session`` or
-  ``api_key`` reads it; a workspace with no row reads ``listed_only``, today's behaviour. Only a
+  ``api_key`` reads it; a workspace with no row reads ``ask`` (OpenAgenticFramework#176: only a
+  workspace created after 0004g, which gave every earlier one an explicit ``listed_only``). Only a
   ``session`` changes it, and M01 decides that on ``tenancy.manage`` as for retention: which sites
   agents reach is a person's decision, signed in, never an API key's. Runs read it at their start.
 * ``setDefaultRunCap`` and ``setWorkspaceRunCap`` -- the installation operator only, and only a
@@ -59,6 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from oaf_orchestrator.db import joined_or_new
 from oaf_orchestrator.forwarded import gateway_call
 from oaf_orchestrator.ports import Identity
+from oaf_orchestrator.web_access import NO_ROW_MODE
 
 __all__ = [
     "MANAGE_ACTION",
@@ -196,12 +198,12 @@ class RunSettingsService:
         )
 
     async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
-        """The workspace's web access mode; ``listed_only`` when it never set one."""
+        """The workspace's web access mode; ``ask`` (``NO_ROW_MODE``) when it has no row."""
         if ctx.credential not in _READERS:
             raise _forbidden()
         async with joined_or_new(self._engine, ctx) as conn:
             mode = (await conn.execute(_GET_WEB_ACCESS)).scalar_one_or_none()
-        return WebAccessSettings() if mode is None else WebAccessSettings(mode=mode)
+        return WebAccessSettings(mode=NO_ROW_MODE if mode is None else mode)
 
     async def update_web_access(
         self, ctx: TenantContext, settings: WebAccessSettings

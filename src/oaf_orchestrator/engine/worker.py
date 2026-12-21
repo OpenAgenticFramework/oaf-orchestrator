@@ -1368,7 +1368,8 @@ class RunWorker:
             runner_labels=[],
             run_token=active.claim.run_token,
             engine_spec=None,
-            # OpenAgenticFramework#55: the mode frozen at the start; None is listed_only.
+            # OpenAgenticFramework#55: the mode frozen at the start. None (a run started before
+            # 0004g in a workspace with no row) is listed_only.
             web_access=pins.web_access,
         )
 
@@ -1457,7 +1458,8 @@ class RunWorker:
             connections=connections,
             # 0003z: the cap fixed when the run was queued (an awaited child's, P3S-18).
             spend_cap=pins.max_spend,
-            # OpenAgenticFramework#55: the mode frozen at the start; None is listed_only.
+            # OpenAgenticFramework#55: the mode frozen at the start. None (a run started before
+            # 0004g in a workspace with no row) is listed_only.
             web_access=pins.web_access,
         )
 

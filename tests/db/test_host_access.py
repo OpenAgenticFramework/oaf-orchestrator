@@ -177,6 +177,13 @@ async def test_outside_ask_every_host_is_denied_without_a_card(
 ) -> None:
     world = make_world(app_engine, worker_engine, rows, su, mode=mode)
     active = await world.running()
+    if mode is None:
+        # A run frozen with no mode: one started before 0004g in a workspace with no row, which
+        # reads ``listed_only``. A workspace with no row now freezes ``ask`` (#176).
+        su.execute(
+            "UPDATE m09_orchestrator.runs SET web_access = NULL WHERE id = %s",
+            (as_uuid(active.run_id),),
+        )
     answer = await world.ask(active, "x.example")
     assert (answer.answer, answer.action_id) == ("denied", None)
     assert world.cards(active.run_id) == []

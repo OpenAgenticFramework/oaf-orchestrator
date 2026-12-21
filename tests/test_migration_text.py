@@ -795,3 +795,35 @@ def test_a_site_card_never_holds_its_run_and_is_one_per_host() -> None:
         "CREATE UNIQUE INDEX pending_actions_hosts ON m09_orchestrator.pending_actions"
         " (tenant_id, run_id, host) WHERE host IS NOT NULL"
     ) in cards
+
+
+WEB_ACCESS_BACKFILL = "oaf_orchestrator.migrations.versions.0004g_web_access_backfill"
+
+
+def test_the_web_access_backfill_reads_every_tenant_table_of_this_schema() -> None:
+    """0004g's "workspaces M9 already knows" is every tenant table the purge empties at 0004f (its
+    completeness is read from the catalogue by ``tests/db/test_lifecycle.py``), less the target
+    and the kernel's ``oaf_internal_idempotency``. A table left out would leave a workspace known
+    only from it on ``ask`` after the deploy."""
+    module = importlib.import_module(WEB_ACCESS_BACKFILL)
+    web = importlib.import_module(WEB_ACCESS)
+    assert len(set(module.SOURCE_TABLES)) == len(module.SOURCE_TABLES)
+    assert {*module.SOURCE_TABLES, module.TARGET, "oaf_internal_idempotency"} == set(
+        web.PURGED_TABLES
+    )
+    backfill = compact(module.BACKFILL)
+    assert f"'{module.EXISTING_MODE}'" in backfill and module.EXISTING_MODE == "listed_only"
+    assert backfill.endswith("ON CONFLICT (tenant_id) DO NOTHING")
+    read = re.findall(r"SELECT tenant_id FROM m09_orchestrator\.([a-z_]+)\b", backfill)
+    assert sorted(read) == sorted(module.SOURCE_TABLES)
+
+
+def test_a_browsing_run_in_a_workspace_with_no_row_freezes_ask() -> None:
+    """OpenAgenticFramework#176: the start's insert reads the workspace's row, and ``ask`` when it
+    has none; a kind that never browses still stores ``NULL``."""
+    web_access = importlib.import_module("oaf_orchestrator.web_access")
+    sql = compact(web_access.mode_at_start("kind"))
+    assert web_access.NO_ROW_MODE == "ask"
+    assert sql.startswith("CASE WHEN :kind IN ('agent', 'workflow') THEN COALESCE((SELECT w.mode")
+    assert sql.endswith("), 'ask') END")
+    assert "ELSE" not in sql

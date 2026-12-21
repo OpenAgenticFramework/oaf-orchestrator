@@ -6,7 +6,8 @@
 Through both doors: the internal declaration's ``get_web_access`` / ``update_web_access`` and the
 public ``/v1/settings/web-access`` the gateway forwards. What is measured:
 
-* a workspace with no row reads ``listed_only``, today's behaviour;
+* a workspace with no row reads ``ask`` (OpenAgenticFramework#176: only a workspace created after
+  0004g has none);
 * an admin's **session** changes it, for its own workspace only (the wall);
 * a member below admin, any API key and a run are refused, and nothing is stored;
 * an unknown mode is a validation error before anything is decided.
@@ -40,7 +41,7 @@ def stored_mode(su: psycopg.Connection, tenant: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-async def test_a_workspace_with_no_row_reads_listed_only(
+async def test_a_workspace_with_no_row_reads_ask(
     app_engine: AsyncEngine, worker_engine: AsyncEngine, rows: Rows
 ) -> None:
     kit = wiring(app_engine, worker_engine)
@@ -48,11 +49,11 @@ async def test_a_workspace_with_no_row_reads_listed_only(
         caller = rows.credential(kind)  # type: ignore[arg-type]
         assert await internal(app_engine, kit, rows, caller, "get_web_access", {}) == (
             200,
-            {"mode": "listed_only"},
+            {"mode": "ask"},
         )
         assert await public(app_engine, kit, rows, caller, "GET", "/v1/settings/web-access") == (
             200,
-            {"mode": "listed_only"},
+            {"mode": "ask"},
         )
 
 
@@ -85,7 +86,7 @@ async def test_an_admin_session_changes_it_and_only_its_own_workspace(
     ) == (200, {"mode": "none"})
     assert await internal(app_engine, kit, rows, other, "get_web_access", {}) == (
         200,
-        {"mode": "listed_only"},
+        {"mode": "ask"},
     )
     assert (stored_mode(su, admin.tenant_id), stored_mode(su, other.tenant_id)) == ("none", None)
     assert ("m01", "authorize", "tenancy.manage") in kit.log.calls

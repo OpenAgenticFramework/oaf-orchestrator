@@ -7,8 +7,11 @@ Two things are decided when a run is written, and never again for it:
 
 * **The mode.** An ``agent`` or ``workflow`` run copies its workspace's web access mode into
   ``runs.web_access`` (``MODE_AT_START``), so an admin's later change moves the next run and not a
-  running one. Every other run stores ``NULL``, as does a workspace that never chose: ``NULL``
-  reads ``listed_only``, today's behaviour.
+  running one. A workspace that never chose is on ``ask`` (``NO_ROW_MODE``,
+  OpenAgenticFramework#176): 0004g gave every workspace that existed before an explicit
+  ``listed_only`` row, so only a new workspace reads it. Every other run kind stores ``NULL``, as
+  did a browsing run started before 0004g in a workspace with no row; ``NULL`` reads
+  ``listed_only``.
 * **The sites the person typed.** When a signed-in person starts the run themselves, a host they
   wrote in their own input is allowed for this run with no card (``typed_hosts_at_start``). A run
   started by a trigger, an API key, another run, on someone's behalf or with outside text gets a
@@ -25,11 +28,12 @@ from urllib.parse import urlsplit
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m06_agents import check_host_name
-from oaf_kernel.contracts.m09_orchestrator import MAX_RECORDED_HOSTS
+from oaf_kernel.contracts.m09_orchestrator import MAX_RECORDED_HOSTS, WebAccessMode
 from sqlalchemy import TextClause, text
 
 __all__ = [
     "MODE_AT_START",
+    "NO_ROW_MODE",
     "mode_at_start",
     "record_host_sql",
     "typed_hosts",
@@ -37,12 +41,19 @@ __all__ = [
 ]
 
 
+#: The mode of a workspace with no ``web_access_settings`` row: a workspace created after 0004g,
+#: whose admin never chose (OpenAgenticFramework#176).
+NO_ROW_MODE: WebAccessMode = "ask"
+
+
 def mode_at_start(kind_param: str) -> str:
-    """The ``web_access`` value a run insert writes, from the run kind bound as ``kind_param``."""
+    """The ``web_access`` value a run insert writes, from the run kind bound as ``kind_param``:
+    the workspace's mode, ``NO_ROW_MODE`` when it has no row, ``NULL`` for a kind that never
+    browses."""
     return (
-        f"CASE WHEN :{kind_param} IN ('agent', 'workflow') THEN (SELECT w.mode "
+        f"CASE WHEN :{kind_param} IN ('agent', 'workflow') THEN COALESCE((SELECT w.mode "
         "FROM m09_orchestrator.web_access_settings AS w "
-        "WHERE w.tenant_id = (SELECT oaf.current_tenant())) END"
+        f"WHERE w.tenant_id = (SELECT oaf.current_tenant())), '{NO_ROW_MODE}') END"
     )
 
 
