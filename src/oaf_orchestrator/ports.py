@@ -228,6 +228,14 @@ class Files(Protocol):
 
     async def get_file(self, ctx: TenantContext, file_id: str) -> FileMeta: ...
 
+    async def grant_run_files(
+        self, ctx: TenantContext, run_id: str, file_ids: tuple[str, ...]
+    ) -> None:
+        """M18's ``grant_run_files`` under a person's credential (oaf-box#16): the new run may
+        read these files of its input. ``file.not_found`` / ``file.not_uploaded`` refuse the
+        start; all or none."""
+        ...
+
 
 class Providers(Protocol):
     """M04: the route the box's broker binds for the run's pinned provider (ruling R22), and a
