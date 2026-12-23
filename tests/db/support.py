@@ -110,6 +110,7 @@ def wiring(
     pressure_wait_s: float = PRESSURE_WAIT_S,
     ingestion_image: str | None = None,
     engines: tuple[Any, ...] = (),
+    files: Any = None,
 ) -> Wiring:
     """The service on the listener's login and the worker on its own, sharing one call log.
 
@@ -153,6 +154,7 @@ def wiring(
             runner=runner,
             box_broker_url=BOX_BROKER_URL,
             generations=generations,
+            files=files,
         ),
         worker=RunWorker(
             engine=worker_engine,

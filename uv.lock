@@ -975,7 +975,7 @@ wheels = [
 [[package]]
 name = "oaf-kernel"
 version = "0.10.0"
-source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=6f70389e6f3936aa00303690bd937d0b4dd65675#6f70389e6f3936aa00303690bd937d0b4dd65675" }
+source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=9b8e89dfa7459efe8da83b9a4c8f9b8207f4044b#9b8e89dfa7459efe8da83b9a4c8f9b8207f4044b" }
 dependencies = [
     { name = "alembic" },
     { name = "cel-expr-python" },
@@ -1023,7 +1023,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.162.0" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "jsonschema", specifier = ">=4.26" },
-    { name = "oaf-kernel", git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=6f70389e6f3936aa00303690bd937d0b4dd65675" },
+    { name = "oaf-kernel", git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=9b8e89dfa7459efe8da83b9a4c8f9b8207f4044b" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6" },
     { name = "pydantic", specifier = ">=2.8" },
     { name = "pydantic-settings", specifier = ">=2.16.2" },

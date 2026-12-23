@@ -112,6 +112,9 @@ def _service(
         box_broker_url=settings.box_broker_url,
         # M05's release generation reads (OpenAgenticFramework#33, #34): what a new run records.
         generations=None if clients is None else clients.tools,
+        # M18's grant_run_files: a person's start hands the files of its input to the run
+        # (oaf-box#16).
+        files=None if clients is None else clients.files,
     )
     return service, clients
 

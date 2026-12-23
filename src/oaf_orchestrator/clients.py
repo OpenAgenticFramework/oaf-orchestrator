@@ -115,7 +115,7 @@ from oaf_kernel.contracts.m15_assistant import (
     AssistantInternalV1,
     GetAssistantDefinitionRequest,
 )
-from oaf_kernel.contracts.m18_files import FileMeta, FilesInternalV1, GetFile
+from oaf_kernel.contracts.m18_files import FileMeta, FilesInternalV1, GetFile, GrantRunFiles
 from oaf_kernel.db import bind_credential
 from oaf_kernel.errors import ApiError
 from oaf_kernel.internal import idempotency_key, internal_client
@@ -475,6 +475,13 @@ class FilesClient:
         """``FilesInternalV1.get_file`` with the run's own credential: a file of that run only."""
         with bind_credential(ctx):
             return await self._client.get_file(GetFile(file_id=file_id))
+
+    async def grant_run_files(
+        self, ctx: TenantContext, run_id: str, file_ids: tuple[str, ...]
+    ) -> None:
+        """``FilesInternalV1.grant_run_files`` under the starter's own credential (oaf-box#16)."""
+        with bind_credential(ctx):
+            await self._client.grant_run_files(GrantRunFiles(run_id=run_id, file_ids=file_ids))
 
 
 logger = logging.getLogger("oaf_orchestrator.notify")

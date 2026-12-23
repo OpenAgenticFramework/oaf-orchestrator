@@ -88,6 +88,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     start_body_digest,
 )
 from oaf_kernel.contracts.m11_triggers import TriggerTarget
+from oaf_kernel.contracts.m18_files import MAX_GRANTED_RUN_FILES
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import from_uuid, new_id, parse_id, to_uuid
 from oaf_kernel.internal import call_deadline, idempotency_key
@@ -177,6 +178,7 @@ from oaf_orchestrator.pending.store import cancel_open_actions
 from oaf_orchestrator.ports import (
     Agents,
     AssistantDefinitions,
+    Files,
     Identity,
     Notifications,
     Providers,
@@ -662,8 +664,12 @@ class RunService:
         runner: Runner | None = None,
         box_broker_url: str | None = None,
         generations: ReleaseGenerations | None = None,
+        files: Files | None = None,
     ) -> None:
         self._engine = engine
+        #: M18, to hand the files a person's input names to the new run (oaf-box#16). ``None`` in
+        #: wiring with no M18: such a start is refused, never started with files it cannot read.
+        self._files = files
         #: The broker as the box sees it (``OAF_BOX_BROKER_URL``): a step's routes are addresses on
         #: it, and the box refuses a step whose address is not exactly its own broker's, so this
         #: must be the value oaf-runner was given. ``None``: a step that names a connection is
@@ -827,6 +833,20 @@ class RunService:
             return None
         return _Behalf(user_id=user, untrusted_input_seen=bool(own.untrusted_input_seen))
 
+    async def _hand_input_files(self, ctx: TenantContext, run_id: str, task_input: Any) -> None:
+        """A person's start hands the files its input names (``FileRef``, ``{"$file": ...}``) to
+        the new run (oaf-box#16): M18 checks each under the person's own credential, all or none,
+        and refuses the start for a file they may not read. A start under any other credential
+        hands nothing, so its run reads only its own files, as before."""
+        file_ids = tuple(dict.fromkeys(input_file_ids(task_input)))
+        if not file_ids or ctx.credential not in ("session", "api_key"):
+            return
+        if len(file_ids) > MAX_GRANTED_RUN_FILES:
+            raise ApiError("request.validation", status=400, details={"field": "input"})
+        if self._files is None:
+            raise ApiError("platform.unavailable", status=503)
+        await self._files.grant_run_files(ctx, run_id, file_ids)
+
     async def _start_agent(
         self, ctx: TenantContext, req: StartRunRequest, *, behalf: _Behalf | None = None
     ) -> Run:
@@ -893,6 +913,8 @@ class RunService:
             scope = agent_scope(
                 frozen, definition=definition, started_by=started_by.id, thread_id=thread_id
             )
+            if behalf is None:
+                await self._hand_input_files(ctx, run_id, agent_input)
             # M01's ``record_run_scope`` is a mutating internal call: its key is the new run's
             # id, which names this one scope and no other.
             with idempotency_key(f"{run_id}:record_run_scope"):
@@ -1075,6 +1097,8 @@ class RunService:
                 raise error("run.definition_not_found", kind="workflow")
             # The children its version pins are its scope's ``child_refs`` (P4S-9).
             scope = workflow_scope(frozen, definition=definition, started_by=started_by.id)
+            if behalf is None:
+                await self._hand_input_files(ctx, run_id, req.input)
             with idempotency_key(f"{run_id}:record_run_scope"):
                 await self._identity.record_run_scope(ctx, run_id, scope)
             generation, assigned = await self._run_generation(
@@ -3342,6 +3366,17 @@ def _definition(row: Any) -> DefinitionRef:
 def _started_by(row: Any) -> Actor:
     """Who started the run, as ``get_run`` and ``list_runs`` both return it."""
     return Actor(kind=row.started_by_kind, id=row.started_by_id)
+
+
+def input_file_ids(value: Any) -> list[str]:
+    """Every file ``value`` names by a ``FileRef`` (``{"$file": ...}``), at any depth, in order."""
+    if isinstance(value, dict):
+        own = value.get("$file")
+        found = [own] if isinstance(own, str) else []
+        return found + [f for v in value.values() for f in input_file_ids(v)]
+    if isinstance(value, list):
+        return [f for v in value for f in input_file_ids(v)]
+    return []
 
 
 def _run(row: Any, tenant_id: str) -> Run:
