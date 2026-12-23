@@ -17,8 +17,9 @@ awaited child arrives through ``child_ended``.
   node_id)``), with the node's ``thread_key`` when it rendered to a non-empty text (P4S-10). A
   published node starts the version M08 pinned (``agent_pins``); a quick agent's run is
   ``DefinitionRef(kind="quick_agent", id=<workflow>, version=<version>, node_id=<node>)``, or the
-  test snapshot's id for a test run. Each output item is exactly ``{answer, data, files, run}``; a
-  child that did not succeed is a failed item for the node's ``on_error``.
+  test snapshot's id for a test run. Each output item is exactly ``{answer, data, files, run}``,
+  plus ``source`` -- the item before the edge's mapping -- when the node's ``keep_source`` is on
+  (oaf-orchestrator#9); a child that did not succeed is a failed item for the node's ``on_error``.
 * **``logic.subworkflow``** runs **once for all items**: one child of the pinned version whose
   entry ``trigger.workflow`` receives the items. Awaited (the default), its output items become the
   node's; detached, the node emits ``{run}`` as soon as M9 has started the child.
@@ -57,6 +58,7 @@ __all__ = [
     "agent_item",
     "error_workflow_effect",
     "finish_children",
+    "keeps_source",
     "start",
 ]
 
@@ -78,6 +80,11 @@ NOT_PINNED: dict[str, str] = {
         "choose a workflow that is published, then run the test again."
     ),
 }
+
+
+def keeps_source(node: Node) -> bool:
+    """Whether each answer of this node carries the item it came from (M08 ``keep_source``)."""
+    return node.kind.slug in AGENT_KINDS and node.settings.get("keep_source") is True
 
 
 def _key(activation: NodeActivation, index: int) -> str:
@@ -257,8 +264,9 @@ def _call(activation: NodeActivation, index: int, request: StartRunRequest) -> C
     )
 
 
-def agent_item(call: ChildCall) -> dict[str, Any]:
-    """An agent node's output item for a succeeded child: exactly ``{answer, data, files, run}``.
+def agent_item(call: ChildCall, source: dict[str, Any] | None = None) -> dict[str, Any]:
+    """An agent node's output item for a succeeded child: exactly ``{answer, data, files, run}``,
+    plus ``source`` when the node keeps the item it was given.
 
     ``files`` are the child's files as ``FileRef``s, which its run end recorded (M18's
     ``get_file`` under the child's own credential, OpenAgenticFramework#37). A child whose run end
@@ -270,12 +278,15 @@ def agent_item(call: ChildCall) -> dict[str, Any]:
     ids = [f for f in output.get("file_ids") or [] if isinstance(f, str)]
     files = [by_id.get(f) or {"$file": f} for f in ids]
     files += [f for f in recorded if f.get("$file") not in ids]
-    return {
+    item = {
         "answer": output.get("answer"),
         "data": output.get("data"),
         "files": list(files),
         "run": call.run_id,
     }
+    if source is not None:
+        item["source"] = source
+    return item
 
 
 def _refusal_message(call: ChildCall) -> str:
@@ -300,6 +311,9 @@ def finish_children(
         return None
     items: list[dict[str, Any]] = []
     failures: list[ItemFailure] = []
+    # By position in the activation's ``items``, as ``ChildCall.item_index`` is. None when the node
+    # keeps none, or when the version before ``sources`` parked the step.
+    sources = parked.activation.sources
     for call in sorted(calls, key=lambda c: c.item_index):
         if call.refused is not None:
             failures.append(
@@ -320,7 +334,7 @@ def finish_children(
                 )
             )
         elif node.kind.slug in AGENT_KINDS:
-            items.append(agent_item(call))
+            items.append(agent_item(call, None if sources is None else sources[call.item_index]))
         else:
             produced = (call.output or {}).get("items", [])
             items.extend(dict(i) for i in produced if isinstance(i, dict))

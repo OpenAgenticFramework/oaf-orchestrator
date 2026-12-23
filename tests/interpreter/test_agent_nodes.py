@@ -3,6 +3,7 @@
 
 """Agent and quick-agent nodes (M09 section 9; Task 3b): one awaited child run per item."""
 
+import pytest
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, ParentLink
 
 from tests.interpreter.parking import settle, start, with_fields
@@ -447,3 +448,120 @@ def test_a_file_the_child_end_could_not_look_up_keeps_its_place_by_id():
     settle(interp, m9, box)
     [item] = interp.frontier.outputs["a"]
     assert item["files"] == [{"$file": "fil_0"}, ANSWER_REF]
+
+
+# ---------------------------------------------------------- the item each answer came from (#9)
+
+ENTRY_1 = {"text": "one", "link": "https://x.example/1", "title": "First"}
+ENTRY_2 = {"text": "two", "link": "https://x.example/2", "title": "Second"}
+
+
+def _answered(interp, m9, box, *outputs):
+    """End the children in the reverse of their order, so nothing rests on the order they end."""
+    for n, output in reversed(list(enumerate(outputs, start=1))):
+        interp.child_ended(f"run_child_{n}", "succeeded", output)
+    settle(interp, m9, box)
+    return interp.frontier.outputs["a"]
+
+
+@pytest.mark.parametrize("slug", ["agent.published", "agent.quick"])
+def test_agent_item_carries_its_source_when_kept(slug):
+    """An RSS digest reads each answer beside the entry it is about, and the agent says neither."""
+    interp, m9, box = start(_agent_graph(slug, keep_source=True), [ENTRY_1, ENTRY_2])
+    out = _answered(interp, m9, box, {"data": {"topic": "a"}}, {"data": {"topic": "b"}})
+    assert [(i["data"]["topic"], i["source"]) for i in out] == [("a", ENTRY_1), ("b", ENTRY_2)]
+    assert set(out[0]) == {"answer", "data", "files", "run", "source"}
+
+
+@pytest.mark.parametrize("settings", [{}, {"keep_source": False}])
+def test_agent_item_has_no_source_by_default(settings):
+    interp, m9, box = start(_agent_graph(**settings), [ENTRY_1])
+    assert interp.frontier.parked[0].activation.sources is None  # nor is it stored meanwhile
+    [item] = _answered(interp, m9, box, {"answer": "x"})
+    assert set(item) == {"answer", "data", "files", "run"}
+
+
+def test_source_is_the_item_before_the_edge_mapping():
+    """``task = item.text`` drops the link; ``source`` still has it. With no mapping on the edge it
+    is the item the node was given."""
+    interp, m9, box = start(_agent_graph(keep_source=True), [ENTRY_1])
+    assert interp.frontier.parked[0].activation.items == [{"task": "one"}]
+    [item] = _answered(interp, m9, box, {"answer": "x"})
+    assert item["source"] == ENTRY_1
+
+    g = graph(
+        [node("t", "trigger.manual"), node("a", "agent.published", keep_source=True)],
+        [edge("t", "a")],
+    )
+    g = with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+    given = {"task": "one", "link": "https://x.example/1"}
+    interp, m9, box = start(g, [given])
+    [item] = _answered(interp, m9, box, {"answer": "x"})
+    assert item["source"] == given
+
+
+def test_source_stays_with_its_answer_when_another_item_failed():
+    """The first item fails its mapping, the second its message and the third its child: the fourth
+    answer still names the fourth item, and no error item has a source."""
+    items = [{"link": "no text"}, {"text": " "}, ENTRY_1, ENTRY_2]
+    interp, m9, box = start(_agent_graph(keep_source=True, on_error="continue"), items)
+    assert [r.input for r in m9.requests] == [{"message": "one"}, {"message": "two"}]
+    interp.child_ended("run_child_1", "failed", None)
+    interp.child_ended("run_child_2", "succeeded", {"answer": "fine"})
+    settle(interp, m9, box)
+    answer, *errors = interp.frontier.outputs["a"]
+    assert answer["answer"] == "fine" and answer["source"] == ENTRY_2
+    assert [e["error"]["item_index"] for e in errors] == [0, 1, 2]
+    assert all(set(e) == {"error"} for e in errors)
+
+
+def test_source_over_several_edges_is_each_edges_own_item():
+    g = graph(
+        [
+            node("t", "trigger.manual"),
+            node("x", "logic.if", condition="item.text == 'one'"),
+            node("a", "agent.published", keep_source=True),
+        ],
+        [
+            edge("t", "x"),
+            edge("x", "a", from_port="true", task="'yes ' + item.text"),
+            edge("x", "a", from_port="false", task="'no ' + item.text"),
+        ],
+    )
+    g = with_fields(g, **{"agent_pins": {"a": {"agent_id": AGENT, "version": 3}}})
+    interp, m9, box = start(g, [ENTRY_2, ENTRY_1])
+    out = _answered(interp, m9, box, {"answer": "1"}, {"answer": "2"})
+    sent = [r.input["message"] for r in m9.requests]
+    assert sorted(sent) == ["no two", "yes one"]
+    assert [i["source"]["text"] for i in out] == [m.split()[1] for m in sent]
+
+
+def test_child_input_never_holds_the_source():
+    interp, m9, _ = start(_agent_graph(keep_source=True), [ENTRY_1])
+    assert m9.requests[0].input == {"message": "one"}
+    [started] = [p for k, p in interp.events if k == "run.step.started" and p["node_id"] == "a"]
+    assert started["input"] == [{"task": "one"}]
+
+
+def test_kept_sources_over_the_threshold_fail_output_too_large():
+    """Each list fits alone; the answers and their sources together do not. Nothing is cut."""
+    interp, m9, box = start(_agent_graph(keep_source=True), [{"text": "one", "body": "x" * 600}])
+    interp.threshold = 1000
+    interp.child_ended("run_child_1", "succeeded", {"answer": "y" * 600})
+    settle(interp, m9, box)
+    assert interp.frontier.outcome is not None
+    assert interp.frontier.outcome.status == "failed"
+    assert interp.frontier.outcome.reason == "step.output_too_large"
+
+
+def test_a_frontier_stored_without_sources_completes_without_them():
+    """A step parked by the version before this one: it completes, and its answers name none. And a
+    step that keeps none is stored as that version reads it, so going back still works."""
+    interp, m9, box = start(_agent_graph(keep_source=True), [ENTRY_1])
+    interp.frontier.parked[0].activation.sources = None
+    [item] = _answered(interp, m9, box, {"answer": "x"})
+    assert "source" not in item
+
+    interp, _, _ = start(_agent_graph(), [ENTRY_1])
+    stored = interp.frontier.model_dump(mode="json")
+    assert "sources" not in stored["parked"][0]["activation"]

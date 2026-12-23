@@ -94,6 +94,12 @@ class NodeActivation(BaseModel):
     #: How many of the node's ``RetryPolicy.count`` this step has used (P4S-4). Separate from
     #: ``attempt``, which a new claim also moves on: a lost box is not a failed attempt.
     retries: int = 0
+    #: An agent node with ``keep_source`` on (oaf-orchestrator#9): each entry of ``items`` as its
+    #: edge delivered it, before the mapping, at the same position. ``None`` for every other node,
+    #: and then left out of the stored frontier, so the version before this one still reads it.
+    sources: list[dict[str, Any]] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def input_index(self, position: int) -> int:
         indexes = self.item_indexes
