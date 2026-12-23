@@ -156,11 +156,13 @@ async def fail_agent(kit: Wiring, child: str) -> None:
     await asyncio.wait_for(kit.worker.drive(active), DRIVE_S)
 
 
-def agent_flow(on_error: str = "stop", slug: str = "agent.published") -> FrozenWorkflow:
+def agent_flow(
+    on_error: str = "stop", slug: str = "agent.published", **settings: Any
+) -> FrozenWorkflow:
     frozen = frozen_workflow(
         [
             node("manual", "trigger.manual"),
-            node("ask", slug, on_error=on_error),
+            node("ask", slug, on_error=on_error, **settings),
             node("end", "logic.merge", inputs=1),
         ],
         [edge("manual", "ask", task="item.text"), edge("ask", "end", "main", "in_1")],
@@ -229,6 +231,29 @@ async def test_agent_node_once_per_item_starts_one_child_per_item(kit, su) -> No
     ]
     # Started once each: the resumed pass asked for no second child.
     assert len(runs_of(su, run.id)) == 2
+
+
+async def test_agent_items_carry_their_source_through_a_stored_wait(kit, su) -> None:
+    """``keep_source`` on (oaf-orchestrator#9): the run waits with its frontier in the database and
+    is claimed again, and each answer still names the whole item it was asked about, link
+    included, though the child was sent the text alone."""
+    wired, caller = kit
+    wired.workflows.publish(agent_flow(keep_source=True))
+    given = [{"text": "one", "link": "https://x/1"}, {"text": "two", "link": "https://x/2"}]
+    run = await wired.service.start_run(caller.context(), start(items=given))
+    await asyncio.wait_for(wired.worker.drive(await claim(wired, run.id)), DRIVE_S)
+    children = runs_of(su, run.id)
+    assert [c[9] for c in children] == [{"message": "one"}, {"message": "two"}]
+    for n, child in enumerate(children, start=1):
+        await finish_agent(wired, as_run(child[0]), {"output": {"answer": str(n)}})
+    await wired.worker.apply_deadlines()
+    await asyncio.wait_for(wired.worker.drive(await claim(wired, run.id)), DRIVE_S)
+    status, output = row(su, run.id, "status, output")
+    assert status == "succeeded"
+    assert [(i["answer"], i["source"]) for i in output["items"]] == [
+        ("1", given[0]),
+        ("2", given[1]),
+    ]
 
 
 async def test_child_failure_resolves_agent_node_as_failed_item(kit, su) -> None:

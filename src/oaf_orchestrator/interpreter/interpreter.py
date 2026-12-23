@@ -371,8 +371,10 @@ class Interpreter:
         *,
         items_ref: ItemsRef | None = None,
         refused: str | None = None,
+        sources: list[dict[str, Any]] | None = None,
     ) -> None:
         """A node's activation. ``items_ref``: a box node given its input by reference.
+        ``sources``: each item before its edge's mapping, for an agent node that keeps them.
         ``refused``: the node cannot take what it was given (``errors.py``), so it ends by its
         ``on_error`` without running."""
         self.frontier.seq += 1
@@ -383,6 +385,7 @@ class Interpreter:
             errors=errors,
             item_indexes=item_indexes,
             items_ref=items_ref,
+            sources=sources,
         )
         node = self.graph.node(node_id)
         if refused is None and items_ref is None and over_threshold(items, self.threshold):
@@ -451,12 +454,15 @@ class Interpreter:
         items: list[dict[str, Any]] = []
         indexes: list[int] = []
         errors: list[PendingError] = []
+        sources: list[dict[str, Any]] | None = [] if agents.keeps_source(node) else None
         offset = 0  # input indexes run across the delivering edges, in port order
         for edge, delivered in inputs.delivered:
             mapped, failures = apply_mapping(self.exprs, edge, delivered, self._scope())
             failed = {f.item_index for f in failures}
             items.extend(mapped)
             indexes.extend(offset + i for i in range(len(delivered)) if i not in failed)
+            if sources is not None:
+                sources.extend(dict(d) for i, d in enumerate(delivered) if i not in failed)
             errors.extend(
                 PendingError(item_index=offset + f.item_index, code=f.code, message=f.message)
                 for f in failures
@@ -465,7 +471,7 @@ class Interpreter:
         if not items and not errors and not node.always_run:
             self._skip(node_id, "no_items")
             return
-        self._activate(node_id, items, errors, None if not errors else indexes)
+        self._activate(node_id, items, errors, None if not errors else indexes, sources=sources)
 
     # ------------------------------------------------------------ running a node
 
@@ -738,6 +744,7 @@ class Interpreter:
         emit one error item (``item_index`` null) -- and the input is never recorded."""
         text = message or (BY_REFERENCE if code == LIMIT_EXCEEDED else code)
         activation.items, activation.errors, activation.item_indexes = [], [], None
+        activation.sources = None
         self.events.append(("run.step.started", self._started(activation)))
         if node.on_error == "stop":
             self._fail_at(activation, code, message=text)
