@@ -231,9 +231,9 @@ class Files(Protocol):
     async def grant_run_files(
         self, ctx: TenantContext, run_id: str, file_ids: tuple[str, ...]
     ) -> None:
-        """M18's ``grant_run_files`` under a person's credential (oaf-box#16): the new run may
-        read these files of its input. ``file.not_found`` / ``file.not_uploaded`` refuse the
-        start; all or none."""
+        """M18's ``grant_run_files`` under the credential of the person (oaf-box#16) or the
+        workflow run (oaf-orchestrator#40) that starts a run: the new run may read these files of
+        its input. ``file.not_found`` / ``file.not_uploaded`` refuse them; all or none."""
         ...
 
 

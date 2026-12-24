@@ -183,6 +183,7 @@ def wiring(
             ingestion_image=ingestion_image,
             assistant=assistant,
             generations=generations,
+            files=files,
         ),
         workflows=workflows,
         notifications=notifications,

@@ -33,6 +33,24 @@ def test_agent_node_once_per_item_starts_one_child_per_item():
     assert interp.frontier.box_queue == [] and interp.frontier.assigned is None
 
 
+@pytest.mark.parametrize("slug", ["agent.published", "agent.quick"])
+def test_agent_node_passes_the_mapped_files_to_its_child(slug):
+    """oaf-orchestrator#40: ``files`` beside ``task`` reaches the child as a person's attached files
+    do; before, it was dropped without a word. Nothing mapped, or an empty list, adds no key."""
+    ref = {"$file": "fil_1", "name": "invoice.pdf"}
+    g = graph(
+        [node("t", "trigger.manual"), node("a", slug)],
+        [edge("t", "a", task="item.text", files="item.files")],
+    )
+    if slug == "agent.published":
+        g = with_fields(g, agent_pins={"a": {"agent_id": AGENT, "version": 3}})
+    _, m9, _ = start(g, [{"text": "one", "files": [ref]}, {"text": "two", "files": []}])
+    assert [r.input for r in m9.requests] == [
+        {"message": "one", "files": [ref]},
+        {"message": "two"},
+    ]
+
+
 ANSWER_REF = {"$file": "fil_1", "name": "answer.md", "content_type": "text/markdown", "size": 70000}
 
 

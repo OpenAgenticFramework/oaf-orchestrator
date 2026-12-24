@@ -785,6 +785,7 @@ class RunWorker:
             agents=agents,
             workflows=workflows,
             threads=threads,
+            files=files,
             default_run_time_s=default_run_time_s,
         )
         #: A long-lived diagnostic run idle this long is paused (contract M06 section 3: 600 s). An

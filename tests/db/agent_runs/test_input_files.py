@@ -6,21 +6,24 @@
 A run reads only its own files over M18's listener, so a PDF a person uploaded for an agent was
 never readable by the agent's run. The start now calls M18's ``grant_run_files`` under the
 person's own credential for every ``FileRef`` (``{"$file": ...}``) in the input, before the run's
-row exists, and M18 refuses a file that person may not read. A trigger's start (a webhook body, an
-email) hands nothing: no person checked the file.
+row exists, and M18 refuses a file that person may not read. A workflow run does the same for its
+agent steps, with what it may read itself (oaf-orchestrator#40). A trigger's start (a webhook body,
+an email) hands nothing: no person checked the file.
 """
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from oaf_kernel.contracts.m06_agents import AgentVersionRef
 from oaf_kernel.contracts.m11_triggers import TriggerTarget
 from oaf_kernel.contracts.m18_files import MAX_GRANTED_RUN_FILES
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import new_id, to_uuid
 
 from oaf_orchestrator.runs.service import RunService
-from tests.db.support import start_request, wiring
+from tests.db.support import AGENT_ID, start_request, wiring
 from tests.db.test_triggered import (  # noqa: F401  (``_bound_target`` is a fixture)
     TRIGGER,
     _bound_target,
@@ -28,10 +31,18 @@ from tests.db.test_triggered import (  # noqa: F401  (``_bound_target`` is a fix
     job,
     limits,
 )
-from tests.db.test_workflow_children import agent_flow
+from tests.db.test_workflow_children import (
+    DRIVE_S,
+    agent_flow,
+    as_run,
+    claim,
+    runs_of,
+    with_pins,
+)
 from tests.db.test_workflow_children import start as workflow_start
 from tests.dbfixtures import Rows
-from tests.fakes import frozen_agent
+from tests.fakes import frozen_agent, frozen_workflow
+from tests.interpreter.support import edge, node
 
 READABLE = "fil_" + "1" * 32
 HIDDEN = "fil_" + "2" * 32
@@ -59,6 +70,20 @@ class GrantingFiles:
         if HIDDEN in file_ids:
             raise ApiError("file.not_found", status=404)
         self.grants.append((ctx.credential, run_id, file_ids))
+
+
+class ParentsFiles(GrantingFiles):
+    """M18 for a workflow run: it may read ``READABLE``, which its start handed to it, and no
+    other file. ``down`` is an M18 that does not answer a run."""
+
+    down = False
+
+    async def grant_run_files(self, ctx: Any, run_id: str, file_ids: tuple[str, ...]) -> None:
+        if ctx.credential == "run" and self.down:
+            raise ApiError("platform.unavailable", status=503)
+        if ctx.credential == "run" and set(file_ids) - {READABLE}:
+            raise ApiError("file.not_found", status=404)
+        await super().grant_run_files(ctx, run_id, file_ids)
 
 
 def _ref(file_id: str) -> dict[str, Any]:
@@ -138,6 +163,67 @@ async def test_a_trigger_start_hands_no_file(
         job(cred), TRIGGER, "f1", payload, limits(), new_id("run"), pin, None
     )
     assert files.grants == []
+
+
+def _file_flow() -> Any:
+    """manual -> agent step, with the item's files mapped beside its message."""
+    return with_pins(
+        frozen_workflow(
+            [node("manual", "trigger.manual"), node("ask", "agent.published")],
+            [edge("manual", "ask", task="item.text", files="item.f")],
+        ),
+        agent_pins={"ask": AgentVersionRef(agent_id=AGENT_ID, version=1)},
+    )
+
+
+async def _agent_step_of(kit: Any, caller: Any, su: Any, files: list[dict[str, Any]]) -> Any:
+    kit.workflows.publish(_file_flow())
+    run = await kit.service.start_run(
+        caller.context(), workflow_start(items=[{"text": "read it", "f": files}])
+    )
+    await asyncio.wait_for(kit.worker.drive(await claim(kit, run.id)), DRIVE_S)
+    return run, runs_of(su, run.id)
+
+
+async def test_an_agent_step_is_handed_the_files_of_its_input(
+    app_engine: Any, worker_engine: Any, rows: Rows, su: Any
+) -> None:
+    """oaf-orchestrator#40: the workflow run hands its child the file it was started with, under
+    its own credential and before the child's row exists."""
+    granting = ParentsFiles(su)
+    kit = wiring(app_engine, worker_engine, files=granting)
+    run, [child] = await _agent_step_of(kit, rows.credential("session"), su, [_ref(READABLE)])
+    assert child[9] == {"message": "read it", "files": [_ref(READABLE)]}
+    assert granting.grants == [
+        ("session", run.id, (READABLE,)),
+        ("run", as_run(child[0]), (READABLE,)),
+    ]
+    assert granting.row_existed == [False, False]
+
+
+async def test_a_file_the_workflow_may_not_read_is_not_handed_to_its_agent_step(
+    app_engine: Any, worker_engine: Any, rows: Rows, su: Any
+) -> None:
+    """The step still starts, with the readable file and without the other: M18 refuses the child
+    that one when it asks."""
+    granting = ParentsFiles()
+    kit = wiring(app_engine, worker_engine, files=granting)
+    gone = "fil_" + "3" * 32
+    _, [child] = await _agent_step_of(
+        kit, rows.credential("session"), su, [_ref(gone), _ref(READABLE)]
+    )
+    assert child[4] == "queued"
+    assert [g for g in granting.grants if g[0] == "run"] == [("run", as_run(child[0]), (READABLE,))]
+
+
+async def test_an_agent_step_is_not_started_without_its_file_when_m18_is_down(
+    app_engine: Any, worker_engine: Any, rows: Rows, su: Any
+) -> None:
+    granting = ParentsFiles()
+    granting.down = True
+    kit = wiring(app_engine, worker_engine, files=granting)
+    _, children = await _agent_step_of(kit, rows.credential("session"), su, [_ref(READABLE)])
+    assert children == []
 
 
 # --- who hands files, without a database (``RunService._hand_input_files``) -----------------------
