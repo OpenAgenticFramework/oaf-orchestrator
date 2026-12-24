@@ -151,6 +151,16 @@ def test_routes_are_the_box_visible_broker_with_the_providers_protocol() -> None
     assert "upstream.example" not in route.base_url
 
 
+def test_routes_carry_the_providers_kind_and_none_when_m04_names_none() -> None:
+    """oaf-engines#74: the kind is M04's, copied as the protocol is, so the engine can tell
+    OpenAI from OpenRouter on one protocol. A route from an M04 that names no kind stays without."""
+    read = _as_the_box_reads_it(
+        spec(routes=[provider_route(kind="openai"), provider_route("prv_other", kind=None)])
+    )
+    kinds = {r.provider_id: r.provider_kind for r in read.routes}
+    assert kinds == {PROVIDER_ID: "openai", "prv_other": None}
+
+
 def test_the_box_route_and_the_m10_binding_name_the_same_route() -> None:
     built = spec()
     read = _as_the_box_reads_it(built)
