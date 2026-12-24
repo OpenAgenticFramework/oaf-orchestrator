@@ -119,7 +119,7 @@ from oaf_orchestrator.agent_runs.ingestion import (
     IngestionStart,
     ingestion_scope,
 )
-from oaf_orchestrator.agent_runs.input_check import check_agent_input
+from oaf_orchestrator.agent_runs.input_check import check_agent_input, input_file_ids
 from oaf_orchestrator.agent_runs.quick_agent import read_quick_agent
 from oaf_orchestrator.agent_runs.scope import agent_scope
 from oaf_orchestrator.agent_runs.spec_builder import package_pins, read_definition, resolve_start
@@ -720,6 +720,7 @@ class RunService:
             agents=agents,
             workflows=workflows,
             threads=threads,
+            files=files,
             default_run_time_s=default_run_time_s,
         )
         #: How often ``await_trigger_response`` looks at the run while it waits.
@@ -3366,17 +3367,6 @@ def _definition(row: Any) -> DefinitionRef:
 def _started_by(row: Any) -> Actor:
     """Who started the run, as ``get_run`` and ``list_runs`` both return it."""
     return Actor(kind=row.started_by_kind, id=row.started_by_id)
-
-
-def input_file_ids(value: Any) -> list[str]:
-    """Every file ``value`` names by a ``FileRef`` (``{"$file": ...}``), at any depth, in order."""
-    if isinstance(value, dict):
-        own = value.get("$file")
-        found = [own] if isinstance(own, str) else []
-        return found + [f for v in value.values() for f in input_file_ids(v)]
-    if isinstance(value, list):
-        return [f for v in value for f in input_file_ids(v)]
-    return []
 
 
 def _run(row: Any, tenant_id: str) -> Run:

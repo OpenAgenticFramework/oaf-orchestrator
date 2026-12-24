@@ -10,8 +10,9 @@ in the transaction that stores that frontier and answers ``children_started``, a
 awaited child arrives through ``child_ended``.
 
 * **``agent.published`` / ``agent.quick``** run **once per item**. The incoming edge mapping builds
-  ``{task, fields?}`` -- or, for a published agent, ``{input}`` (OpenAgenticFramework#645): an
-  item whose ``input`` is an object starts the child with that object as its structured input,
+  ``{task, fields?, files?}`` -- or, for a published agent, ``{input}``
+  (OpenAgenticFramework#645): an item whose ``input`` is an object starts the child with that
+  object as its structured input,
   which M9 fills with the agent's defaults and checks against its ``input_schema``; ``task`` is
   then not needed. Each item starts one awaited child (``ParentLink(run_id, awaited=True,
   node_id)``), with the node's ``thread_key`` when it rendered to a non-empty text (P4S-10). A
@@ -36,6 +37,7 @@ frontier) asks M9 for the same child rather than a second one.
 from typing import TYPE_CHECKING, Any
 
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, ParentLink, StartRunRequest
+from oaf_kernel.expressions.render import render_value
 
 from oaf_orchestrator.interpreter.frontier import (
     ChildCall,
@@ -117,13 +119,19 @@ def _structured(node: Node, item: dict[str, Any]) -> bool:
 
 def _agent_input(node: Node, item: dict[str, Any]) -> dict[str, Any]:
     """The child agent's run input: the mapped ``input`` object as sent for a structured item
-    (M9 applies the defaults and the schema check at the start), else ``{message, fields?}`` from
-    the mapped ``{task, fields?}``."""
+    (M9 applies the defaults and the schema check at the start), else ``{message, fields?, files?}``
+    from the mapped ``{task, fields?, files?}``. ``files`` is where a person's own start of an
+    agent puts its attached files, so an agent step is given them the same way."""
     if _structured(node, item):
         return dict(item["input"])
-    out: dict[str, Any] = {"message": str(item.get("task", ""))}
+    task = item.get("task", "")
+    # A list or an object mapped as a value reads as JSON, as it does inside a ``{{ … }}`` hole.
+    text = render_value(task) if isinstance(task, dict | list) else str(task)
+    out: dict[str, Any] = {"message": text}
     if item.get("fields") is not None:
         out["fields"] = item["fields"]
+    if item.get("files"):
+        out["files"] = item["files"]
     return out
 
 

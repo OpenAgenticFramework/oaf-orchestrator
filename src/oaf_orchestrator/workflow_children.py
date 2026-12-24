@@ -34,6 +34,9 @@ each one here too:
 * **start a second error workflow.** An error workflow names the run it reports on
   (``runs.error_workflow_of``), and every workflow run below it inherits that name, so no run of
   its tree starts another error workflow (G13, depth 1).
+* **read a file its parent cannot.** The files a child's input names are handed to it under the
+  parent run's credential (``_hand_files``, oaf-orchestrator#40), so M18 admits only those the
+  parent may read: its own, a child's it awaited, and those handed to it.
 * **shed what its parent saw.** ``test``, ``summary_only`` and ``untrusted_input_seen`` are
   inherited.
 
@@ -49,6 +52,7 @@ pins, and it has no memory and no thread (P4S-10).
 """
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 from oaf_kernel.context import TenantContext
@@ -63,20 +67,21 @@ from oaf_kernel.contracts.m08_workflows import (
     WorkflowVersionRef,
 )
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, RunEventIn, StartRunRequest
+from oaf_kernel.contracts.m18_files import MAX_GRANTED_RUN_FILES
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import new_id, to_uuid
+from oaf_kernel.ids import new_id, parse_id, to_uuid
 from oaf_kernel.internal import idempotency_key
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from oaf_orchestrator.agent_runs.input_check import check_agent_input
+from oaf_orchestrator.agent_runs.input_check import check_agent_input, input_file_ids
 from oaf_orchestrator.agent_runs.quick_agent import QUICK_AGENT_ENGINE
 from oaf_orchestrator.agent_runs.scope import agent_scope, version_ref
 from oaf_orchestrator.events import insert_events
 from oaf_orchestrator.interpreter.frontier import Effect
 from oaf_orchestrator.interpreter.graph import Graph
-from oaf_orchestrator.ports import Agents, Identity, Threads, Workflows
+from oaf_orchestrator.ports import Agents, Files, Identity, Threads, Workflows
 from oaf_orchestrator.threads import flush_pending, lock_thread
 from oaf_orchestrator.web_access import mode_at_start
 
@@ -84,6 +89,8 @@ if TYPE_CHECKING:
     from oaf_orchestrator.interpreter.interpreter import Interpreter
 
 __all__ = ["WORKFLOW_MAX_ATTEMPTS", "WorkflowChildren", "workflow_child_refs", "workflow_scope"]
+
+logger = logging.getLogger("oaf_orchestrator.workflow_children")
 
 #: A workflow run's claims before a lost box fails it (ruling, oaf-orchestrator#9).
 WORKFLOW_MAX_ATTEMPTS = 3
@@ -269,6 +276,14 @@ def input_refusal_message(node_id: str | None, error: ApiError) -> str | None:
     )
 
 
+def _is_file_id(value: str) -> bool:
+    try:
+        parse_id(value, "fil")
+    except ApiError:
+        return False
+    return True
+
+
 def _refused(code: str, **details: Any) -> ApiError:
     status = 404 if code == "run.definition_not_found" else 403
     return ApiError(code, status=status, details=details)
@@ -284,12 +299,14 @@ class WorkflowChildren:
         agents: Agents,
         workflows: Workflows | None,
         threads: Threads | None,
+        files: Files | None = None,
         default_run_time_s: int,
     ) -> None:
         self._identity = identity
         self._agents = agents
         self._workflows = workflows
         self._threads = threads
+        self._files = files
         self._default_run_time_s = default_run_time_s
 
     async def perform(
@@ -552,6 +569,43 @@ class WorkflowChildren:
         )
         return child_id
 
+    async def _hand_files(self, ctx: TenantContext, child_id: str, child_input: Any) -> None:
+        """The files ``child_input`` names, handed to the child under the parent run's credential
+        (oaf-orchestrator#40), before the child's row exists.
+
+        A file the parent may not read is left out and the child still starts: an input can carry
+        a reference nobody handed over (a webhook's body, a file deleted since), and the child is
+        refused that file when it asks for it. M18 answers for a set as a whole, so a refused set
+        is asked again file by file.
+
+        Only the first ``MAX_GRANTED_RUN_FILES`` are asked for: this runs under the parent's row
+        lock and the input may be an outsider's, so the calls are bounded."""
+        if self._files is None:
+            return
+        named = [f for f in dict.fromkeys(input_file_ids(child_input)) if _is_file_id(f)]
+        if len(named) > MAX_GRANTED_RUN_FILES:
+            logger.warning(
+                "child input names more files than a run is handed",
+                extra={"run": child_id, "files": len(named), "handed": MAX_GRANTED_RUN_FILES},
+            )
+        file_ids = tuple(named[:MAX_GRANTED_RUN_FILES])
+        if not file_ids or await self._hand(ctx, child_id, file_ids) or len(file_ids) == 1:
+            return
+        for file_id in file_ids:
+            await self._hand(ctx, child_id, (file_id,))
+
+    async def _hand(self, ctx: TenantContext, child_id: str, file_ids: tuple[str, ...]) -> bool:
+        assert self._files is not None
+        try:
+            await self._files.grant_run_files(ctx, child_id, file_ids)
+        except ApiError as no:
+            if no.code not in ("file.not_found", "file.not_uploaded"):
+                raise
+            if len(file_ids) == 1:
+                logger.info("file not handed to child", extra={"run": child_id, "code": no.code})
+            return False
+        return True
+
     async def _insert(
         self,
         conn: AsyncConnection,
@@ -575,6 +629,7 @@ class WorkflowChildren:
     ) -> None:
         """The queued child, its first events, and the parent's side: ``run.child.started`` and,
         for an awaited child, its ``child`` wait keyed by the frontier's call."""
+        await self._hand_files(ctx, child_id, req.input)
         error_workflow = effect.purpose == "error_workflow"
         awaited = req.parent is not None and req.parent.awaited and not error_workflow
         child_uuid = str(to_uuid(child_id, "run"))

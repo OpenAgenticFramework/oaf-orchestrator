@@ -34,7 +34,7 @@ from oaf_kernel.agent_input import agent_input_errors, apply_input_defaults
 from oaf_kernel.contracts.m06_agents import FrozenAgent
 from oaf_kernel.errors import ApiError
 
-__all__ = ["check_agent_input"]
+__all__ = ["check_agent_input", "input_file_ids"]
 
 logger = logging.getLogger("oaf_orchestrator.agent_runs.input_check")
 
@@ -63,3 +63,14 @@ def check_agent_input(
             details={"field": "input", "errors": [e.as_detail() for e in errors]},
         )
     return filled
+
+
+def input_file_ids(value: Any) -> list[str]:
+    """Every file ``value`` names by a ``FileRef`` (``{"$file": ...}``), at any depth, in order."""
+    if isinstance(value, dict):
+        own = value.get("$file")
+        found = [own] if isinstance(own, str) else []
+        return found + [f for v in value.values() for f in input_file_ids(v)]
+    if isinstance(value, list):
+        return [f for v in value for f in input_file_ids(v)]
+    return []
