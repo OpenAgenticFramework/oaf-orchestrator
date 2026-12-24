@@ -112,7 +112,8 @@ def provider_routes(provider_ids: Iterable[str]) -> list[RouteBinding]:
 
 def box_routes(broker_url: str, routes: Iterable[ProviderRoute]) -> list[BoxRoute]:
     """The engine's view of each provider route: the broker's ``/c/<route>`` as its base URL,
-    and the provider's wire protocol from M04, so the engine can pick its adapter (G10).
+    and the provider's wire protocol from M04, so the engine can pick its adapter (G10), plus the
+    provider's kind, so an engine can tell two providers on one protocol apart (oaf-engines#74).
 
     The route name is ``provider_routes``' own, so the box calls exactly the route M10 binds.
     """
@@ -123,6 +124,7 @@ def box_routes(broker_url: str, routes: Iterable[ProviderRoute]) -> list[BoxRout
             base_url=f"{base}/c/provider-{route.provider_id}",
             provider_id=route.provider_id,
             protocol=route.protocol,
+            provider_kind=route.kind,
         )
         for route in sorted(routes, key=lambda r: r.provider_id)
     ]

@@ -226,13 +226,17 @@ def memory_agent(*, conversation: bool = True) -> FrozenAgent:
     return frozen_agent().model_copy(update={"memory": MemorySettings(conversation=conversation)})
 
 
-def provider_route(provider_id: str = PROVIDER_ID, protocol: str = "openai_chat") -> ProviderRoute:
-    """M04's answer for one provider: an upstream the box never sees, and its wire protocol."""
+def provider_route(
+    provider_id: str = PROVIDER_ID, protocol: str = "openai_chat", kind: str | None = None
+) -> ProviderRoute:
+    """M04's answer for one provider: an upstream the box never sees, its wire protocol and,
+    when given, the provider's kind."""
     return ProviderRoute(
         provider_id=provider_id,
         base_url="https://upstream.example/v1",
         protocol=protocol,  # type: ignore[arg-type]
         injection=HeaderInjection(header="Authorization", scheme="Bearer"),
+        kind=kind,  # type: ignore[arg-type]
     )
 
 
