@@ -51,6 +51,11 @@ def test_agent_node_passes_the_mapped_files_to_its_child(slug):
     ]
 
 
+def test_a_list_or_object_mapped_as_the_task_reaches_the_agent_as_json():
+    _, m9, _ = start(_agent_graph(), [{"text": {"name": "Zoë", "ok": True}}, {"text": ["a", 1]}])
+    assert [r.input["message"] for r in m9.requests] == ['{"name":"Zoë","ok":true}', '["a",1]']
+
+
 ANSWER_REF = {"$file": "fil_1", "name": "answer.md", "content_type": "text/markdown", "size": 70000}
 
 
@@ -406,8 +411,8 @@ def test_an_all_items_agent_step_starts_one_child_per_item():
         interp, m9, _ = start(_code_then_agent(mode), items)
         assert interp.frontier.outcome is None, mode  # parked on its children
         assert [r.input for r in m9.requests] == [
-            {"message": str(items[0])},
-            {"message": str(items[1])},
+            {"message": '{"url":"https://example.test/a"}'},
+            {"message": '{"url":"https://example.test/b"}'},
         ], mode
         assert [r.thread_key for r in m9.requests] == [None, None], mode
 

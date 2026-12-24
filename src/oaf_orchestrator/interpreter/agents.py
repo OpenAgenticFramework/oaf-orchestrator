@@ -37,6 +37,7 @@ frontier) asks M9 for the same child rather than a second one.
 from typing import TYPE_CHECKING, Any
 
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, ParentLink, StartRunRequest
+from oaf_kernel.expressions.render import render_value
 
 from oaf_orchestrator.interpreter.frontier import (
     ChildCall,
@@ -123,7 +124,10 @@ def _agent_input(node: Node, item: dict[str, Any]) -> dict[str, Any]:
     agent puts its attached files, so an agent step is given them the same way."""
     if _structured(node, item):
         return dict(item["input"])
-    out: dict[str, Any] = {"message": str(item.get("task", ""))}
+    task = item.get("task", "")
+    # A list or an object mapped as a value reads as JSON, as it does inside a ``{{ … }}`` hole.
+    text = render_value(task) if isinstance(task, dict | list) else str(task)
+    out: dict[str, Any] = {"message": text}
     if item.get("fields") is not None:
         out["fields"] = item["fields"]
     if item.get("files"):
