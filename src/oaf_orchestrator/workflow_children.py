@@ -53,7 +53,6 @@ pins, and it has no memory and no thread (P4S-10).
 
 import json
 import logging
-from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from oaf_kernel.context import TenantContext
@@ -70,7 +69,7 @@ from oaf_kernel.contracts.m08_workflows import (
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, RunEventIn, StartRunRequest
 from oaf_kernel.contracts.m18_files import MAX_GRANTED_RUN_FILES
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import new_id, to_uuid
+from oaf_kernel.ids import new_id, parse_id, to_uuid
 from oaf_kernel.internal import idempotency_key
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -275,6 +274,14 @@ def input_refusal_message(node_id: str | None, error: ApiError) -> str | None:
         f'{where} {" and ".join(parts)}. Map each of the agent\'s input fields into "input" on '
         'the incoming connection, for example input = {"title": item.title}'
     )
+
+
+def _is_file_id(value: str) -> bool:
+    try:
+        parse_id(value, "fil")
+    except ApiError:
+        return False
+    return True
 
 
 def _refused(code: str, **details: Any) -> ApiError:
@@ -569,15 +576,23 @@ class WorkflowChildren:
         A file the parent may not read is left out and the child still starts: an input can carry
         a reference nobody handed over (a webhook's body, a file deleted since), and the child is
         refused that file when it asks for it. M18 answers for a set as a whole, so a refused set
-        is asked again file by file."""
-        file_ids = tuple(dict.fromkeys(input_file_ids(child_input)))
+        is asked again file by file.
+
+        Only the first ``MAX_GRANTED_RUN_FILES`` are asked for: this runs under the parent's row
+        lock and the input may be an outsider's, so the calls are bounded."""
         if self._files is None:
             return
-        for some in batched(file_ids, MAX_GRANTED_RUN_FILES):
-            if await self._hand(ctx, child_id, some) or len(some) == 1:
-                continue
-            for file_id in some:
-                await self._hand(ctx, child_id, (file_id,))
+        named = [f for f in dict.fromkeys(input_file_ids(child_input)) if _is_file_id(f)]
+        if len(named) > MAX_GRANTED_RUN_FILES:
+            logger.warning(
+                "child input names more files than a run is handed",
+                extra={"run": child_id, "files": len(named), "handed": MAX_GRANTED_RUN_FILES},
+            )
+        file_ids = tuple(named[:MAX_GRANTED_RUN_FILES])
+        if not file_ids or await self._hand(ctx, child_id, file_ids) or len(file_ids) == 1:
+            return
+        for file_id in file_ids:
+            await self._hand(ctx, child_id, (file_id,))
 
     async def _hand(self, ctx: TenantContext, child_id: str, file_ids: tuple[str, ...]) -> bool:
         assert self._files is not None

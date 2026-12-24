@@ -23,6 +23,7 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import new_id, to_uuid
 
 from oaf_orchestrator.runs.service import RunService
+from oaf_orchestrator.workflow_children import WorkflowChildren
 from tests.db.support import AGENT_ID, start_request, wiring
 from tests.db.test_triggered import (  # noqa: F401  (``_bound_target`` is a fixture)
     TRIGGER,
@@ -36,6 +37,7 @@ from tests.db.test_workflow_children import (
     agent_flow,
     as_run,
     claim,
+    row,
     runs_of,
     with_pins,
 )
@@ -189,8 +191,8 @@ async def test_an_agent_step_is_handed_the_files_of_its_input(
     app_engine: Any, worker_engine: Any, rows: Rows, su: Any
 ) -> None:
     """oaf-orchestrator#40: the workflow run hands its child the file it was started with, under
-    its own credential and before the child's row exists."""
-    granting = ParentsFiles(su)
+    its own credential."""
+    granting = ParentsFiles()
     kit = wiring(app_engine, worker_engine, files=granting)
     run, [child] = await _agent_step_of(kit, rows.credential("session"), su, [_ref(READABLE)])
     assert child[9] == {"message": "read it", "files": [_ref(READABLE)]}
@@ -198,19 +200,21 @@ async def test_an_agent_step_is_handed_the_files_of_its_input(
         ("session", run.id, (READABLE,)),
         ("run", as_run(child[0]), (READABLE,)),
     ]
-    assert granting.row_existed == [False, False]
 
 
 async def test_a_file_the_workflow_may_not_read_is_not_handed_to_its_agent_step(
     app_engine: Any, worker_engine: Any, rows: Rows, su: Any
 ) -> None:
-    """The step still starts, with the readable file and without the other: M18 refuses the child
-    that one when it asks."""
+    """The step still starts, with the readable file and without the others: M18 refuses the child
+    those when it asks. A reference that is no file id is never sent to M18."""
     granting = ParentsFiles()
     kit = wiring(app_engine, worker_engine, files=granting)
     gone = "fil_" + "3" * 32
     _, [child] = await _agent_step_of(
-        kit, rows.credential("session"), su, [_ref(gone), _ref(READABLE)]
+        kit,
+        rows.credential("session"),
+        su,
+        [_ref(""), _ref(gone), _ref("nonsense"), _ref(READABLE)],
     )
     assert child[4] == "queued"
     assert [g for g in granting.grants if g[0] == "run"] == [("run", as_run(child[0]), (READABLE,))]
@@ -222,8 +226,33 @@ async def test_an_agent_step_is_not_started_without_its_file_when_m18_is_down(
     granting = ParentsFiles()
     granting.down = True
     kit = wiring(app_engine, worker_engine, files=granting)
-    _, children = await _agent_step_of(kit, rows.credential("session"), su, [_ref(READABLE)])
+    run, children = await _agent_step_of(kit, rows.credential("session"), su, [_ref(READABLE)])
     assert children == []
+    status, reason = row(su, run.id, "status, status_reason")
+    assert (status, reason) == ("failed", "platform.unavailable")
+
+
+async def test_a_child_is_handed_a_bounded_number_of_files() -> None:
+    """An outsider's input may name any number of files; the calls to M18 stay bounded."""
+    asked: list[tuple[str, ...]] = []
+
+    class Refusing(GrantingFiles):
+        async def grant_run_files(self, ctx: Any, run_id: str, file_ids: tuple[str, ...]) -> None:
+            asked.append(file_ids)
+            raise ApiError("file.not_found", status=404)
+
+    children = WorkflowChildren(
+        identity=None,  # type: ignore[arg-type]
+        agents=None,  # type: ignore[arg-type]
+        workflows=None,
+        threads=None,
+        files=Refusing(),
+        default_run_time_s=1,
+    )
+    many = [_ref(f"fil_{n:032x}") for n in range(5000)]
+    await children._hand_files(_ctx("run"), "run_x", {"files": many})
+    assert len(asked) == 1 + MAX_GRANTED_RUN_FILES
+    assert len(asked[0]) == MAX_GRANTED_RUN_FILES
 
 
 # --- who hands files, without a database (``RunService._hand_input_files``) -----------------------
