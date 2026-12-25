@@ -29,6 +29,7 @@ from oaf_orchestrator.ledger.gate import (
     ToolResolver,
     from_descriptor,
     same_tool,
+    still_allowed,
     unknown,
 )
 
@@ -66,6 +67,9 @@ class _Tools:
     ) -> None:
         self.refused = refused
         self.elsewhere = elsewhere
+        self.copy = ("0.1.0", DIGEST)
+        self.package = ASSISTANT_PACKAGE
+        self.answered_version = 1
         self.effects: dict[str, str] = {}
         self.batches: list[list[str]] = []
         self.fail: Exception | None = None
@@ -80,11 +84,11 @@ class _Tools:
             tool_id=ref.tool_id,
             name=ref.tool_id,
             effect=self.effects.get(ref.tool_id, "read"),  # type: ignore[arg-type]
-            schema_version=1,
+            schema_version=self.answered_version,
             source="extension",
-            package=ASSISTANT_PACKAGE,
-            package_version="0.1.0",
-            identity_digest=OTHER_DIGEST if ref.tool_id in self.elsewhere else DIGEST,
+            package=self.package,
+            package_version=self.copy[0],
+            identity_digest=OTHER_DIGEST if ref.tool_id in self.elsewhere else self.copy[1],
             input_schema={"type": "object"},
             output_schema={"type": "object"},
         )
@@ -255,3 +259,62 @@ async def test_a_substituted_answer_does_not_describe_the_pin_asked() -> None:
     assert found is not None
     assert found.find(_pin(IDS[7])) == unknown(_use(IDS[7]))
     assert all(found.find(_pin(i)).known for i in IDS if i != IDS[7])  # type: ignore[union-attr]
+
+
+class _Identity:
+    async def is_credential_live(self, ctx: Any) -> bool:
+        return True
+
+
+def _older_copy() -> _Tools:
+    """An upgraded install: M05's row belongs to the copy that first registered the tool."""
+    tools = _Tools()
+    tools.copy = ("0.0.9", OTHER_DIGEST)
+    tools.effects = {i: "write_act" for i in IDS}
+    return tools
+
+
+async def test_an_assistants_pins_are_known_when_an_older_copy_registered_the_tools(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """oaf-orchestrator#43: every pin was unknown after an upgrade, so an approved call was
+    refused by the recheck."""
+    tools = _older_copy()
+    resolver, _ = _assistant(tools)
+    found = await resolver.run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    for i in IDS:
+        tool = found.find(_pin(i))
+        assert tool is not None and tool.known, i
+        assert tool.effect == "write_act"
+        assert await still_allowed(
+            None,  # type: ignore[arg-type]
+            tool,
+            (),
+            identity=_Identity(),  # type: ignore[arg-type]
+            tools=None,
+        )
+    assert caplog.records == []
+
+
+async def test_an_agents_pins_still_name_the_exact_copy() -> None:
+    tools = _older_copy()
+    found = await _agent(tools, IDS).run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    assert not any(found.find(_pin(i)).known for i in IDS)  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("other", ["package", "schema_version", "tool"])
+async def test_an_assistants_pin_is_unknown_for_an_answer_about_something_else(other: str) -> None:
+    tools = _older_copy()
+    if other == "package":
+        tools.package = "acme/tools"
+    elif other == "schema_version":
+        tools.answered_version = 2
+    else:
+        tools.substitute = {7: IDS[0]}
+    resolver, _ = _assistant(tools)
+    found = await resolver.run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    wrong = {i for i in IDS if not found.find(_pin(i)).known}  # type: ignore[union-attr]
+    assert wrong == ({IDS[7]} if other == "tool" else set(IDS))
