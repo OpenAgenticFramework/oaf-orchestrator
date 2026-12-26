@@ -97,6 +97,12 @@ def call(node_id: str, tool: ToolDescriptor, connection: Any = None, **more: Any
     return node(node_id, "tool.call", **settings)
 
 
+def hook(connection: str, **settings: Any) -> dict[str, Any]:
+    return node(
+        "hook", "output.webhook", **{"path": "/in", "connection_id": connection, **settings}
+    )
+
+
 def chain(
     *nodes: dict[str, Any],
     pins: dict[str, ToolDescriptor],
@@ -312,12 +318,49 @@ async def test_workflow_step_carries_its_nodes_pin_and_only_its_connections_rout
     await flow.gate.settle(active)
 
 
-async def test_a_webhook_and_a_data_node_are_given_no_tool_whatever_is_pinned(flow: Flow) -> None:
+async def test_a_webhook_step_is_given_its_pin_and_only_its_connections_routes(flow: Flow) -> None:
+    """oaf-api#17: the box can send only where a route goes, so a step that holds its own
+    connection's routes and nothing else reaches no other host. The version binds a second
+    connection, which another step uses: the control that there was one to leak."""
+    active = await flow.start(
+        chain(
+            hook(CONN_B, path="/in/{{item.n}}", body={"fields": {"n": "item.n"}}),
+            call("fetch", HTTP_GET, CONN_A),
+            pins={"hook": HTTP_REQUEST, "fetch": HTTP_GET},
+            bound=[CONN_A, CONN_B],
+        )
+    )
+    step = await flow.given(active)
+    assert (step.node_id, step.tool) == ("hook", pin_of(HTTP_REQUEST))
+    assert [r.model_dump() for r in step.routes] == [ROUTE_B_HTTP]
+    assert CONN_A not in step.model_dump_json()
+    (settings,) = step.resolved_settings
+    assert (settings["path"], settings["body"]) == ("/in/1", {"n": 1})
+    await flow.report(active, step)
+    other = await flow.given(active)
+    assert [r.model_dump() for r in other.routes] == [ROUTE_A_FILES, ROUTE_A_HTTP]
+    await flow.gate.settle(active)
+
+
+async def test_a_webhook_step_with_another_connection_than_the_versions_gets_no_route(
+    flow: Flow,
+) -> None:
+    active = await flow.start(chain(hook(CONN_B), pins={"hook": HTTP_REQUEST}, bound=[CONN_A]))
+    assert await flow.work(active) is None
+    (failed,) = flow.failures(active)
+    assert failed["code"] == "step.tool_error"
+    await flow.gate.settle(active)
+
+
+async def test_an_old_webhook_step_and_a_data_node_are_given_no_tool(flow: Flow) -> None:
+    """A version frozen before oaf-api#17 holds a ``url`` and no pin: its step is handed out with
+    no tool and no route, so the box fails it before any request. A data node is given none
+    whatever is pinned."""
     active = await flow.start(
         chain(
             node("hook", "output.webhook", url="https://x.example", connection_id=CONN_A),
             node("set", "data.set", fields={"x": "'y'"}, connection_id=CONN_B),
-            pins={"hook": HTTP_REQUEST, "set": HTTP_REQUEST},
+            pins={"set": HTTP_REQUEST},
             bound=[CONN_A, CONN_B],
         )
     )
@@ -890,6 +933,39 @@ async def test_the_gate_asks_a_person_whenever_the_node_requires_it(
         await flow.gate.kit.worker.drive(active)
 
 
+@pytest.mark.parametrize(
+    ("settings", "untrusted", "action"),
+    [
+        ({}, False, "await_approval"),
+        ({}, True, "await_approval"),
+        ({"approval_off": True}, False, "proceed"),
+        ({"approval_off": True}, True, "await_approval"),
+        ({"safe_after_untrusted": True}, True, "await_approval"),
+        ({"approval_off": "true", "safe_after_untrusted": True}, True, "await_approval"),
+        ({"approval_off": True, "safe_after_untrusted": True}, True, "proceed"),
+    ],
+)
+async def test_a_webhook_step_asks_as_a_tool_step_does(
+    flow: Flow, settings: dict[str, Any], untrusted: bool, action: str
+) -> None:
+    """oaf-api#17: a run a trigger started is ``untrusted``, so its webhook step waits for a
+    person unless both settings are on."""
+    active = await flow.start(
+        chain(hook(CONN_A, **settings), pins={"hook": HTTP_REQUEST}, bound=[CONN_A]),
+        untrusted=untrusted,
+    )
+    step = await flow.given(active)
+    decided = await flow.begin(active, step, pin_of(HTTP_REQUEST))
+    assert decided.action == action
+    if action == "proceed":
+        await flow.gate.settle(active)
+        return
+    assert decided.pending_action_id is not None
+    kind, status, used, by_kind, _ = flow.gate.action(decided.pending_action_id)
+    assert (kind, status, used, by_kind) == ("tool_approval", "open", None, "run")
+    await flow.gate.kit.worker.drive(active)
+
+
 async def test_a_tool_m05_cannot_describe_always_asks(flow: Flow) -> None:
     active = await flow.start(
         chain(
@@ -997,7 +1073,7 @@ async def test_gate_refuses_a_workflow_call_with_another_nodes_pin(flow: Flow) -
             node("file", "output.artifact", name="a", content="{{item.n}}"),
             node("hook", "output.webhook", url="https://x.example"),
             call("unpinned", HTTP_GET),
-            pins={"live": LOCAL, "later": CRM, "hook": LOCAL},
+            pins={"live": LOCAL, "later": CRM},
             bound=[],
         )
     )

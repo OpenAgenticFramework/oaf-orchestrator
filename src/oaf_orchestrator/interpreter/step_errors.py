@@ -18,7 +18,7 @@ from functools import cache
 
 from oaf_kernel.contracts.m09_orchestrator import StepError
 from oaf_kernel.errors import load_messages
-from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
+from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, FIXED_TOOLS
 
 from oaf_orchestrator.interpreter.graph import NodeKind
 
@@ -46,6 +46,12 @@ _REASONS: dict[str, str] = {
     ),
     "ledger_unsettled": "The platform could not settle whether the call was made.",
 }
+#: ``no_tool_pinned`` of a kind whose tool the platform pins: only a version published before it
+#: did has none, so publishing again is the repair.
+_NO_PLATFORM_TOOL = (
+    "This version of the workflow was published before this step could send. Set the step's "
+    "connection and path, then publish the workflow again."
+)
 #: A catalogued text that is about an agent, said of a step.
 _STEP_TEXTS: dict[str, str] = {
     "tool.host_not_allowed": (
@@ -111,6 +117,8 @@ def said(error: StepError, kind: NodeKind) -> str:
     text = _REASONS.get(reason) if isinstance(reason, str) else None
     if text is None:
         return _catalogue()["step.tool_error"]
+    if reason == "no_tool_pinned" and kind.slug in FIXED_TOOLS:
+        return _NO_PLATFORM_TOOL
     setting = error.details.get("setting")
     if reason == "setting_invalid" and isinstance(setting, str) and setting in _settings_of(kind):
         return f"The step's setting '{setting}' has a value the step cannot use."
