@@ -132,3 +132,15 @@ def test_every_other_codes_message_is_the_catalogues() -> None:
         details={"tool_code": "tool.not_found"},
     )
     assert said(error, TOOL) == "The step took longer than its time limit."
+
+
+def test_a_webhook_step_with_no_tool_is_told_to_set_its_connection_and_publish_again() -> None:
+    """oaf-api#17: only a version published before the step could send has no tool. The advice about
+    agents is for a ``tool.call`` step, and stays there."""
+    error = _error(None, reason="no_tool_pinned")
+    told = said(error, NodeKind(slug="output.webhook", version=1))
+    assert told == (
+        "This version of the workflow was published before this step could send. Set the step's "
+        "connection and path, then publish the workflow again."
+    )
+    assert "agent step" in said(error, TOOL)
