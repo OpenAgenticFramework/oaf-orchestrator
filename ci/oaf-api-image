@@ -67,5 +67,7 @@
 # 0004f (web access, OpenAgenticFramework#55).
 # Now the oaf-api main image at 467a32f: oaf-api#158, the guard knows 0004g (the web access
 # backfill, OpenAgenticFramework#176).
-image=ghcr.io/openagenticframework/oaf-api@sha256:be514a5ee7e6f6869b1ce954020b8009a4a025619c81cc895084c9aaea2306c8
-commit=467a32f1188e42c551179213bb973b9855859a07
+# Now the oaf-api main image at 2d50d2c (image run 52015015906): oaf-api#196, the guard knows
+# 0004h (narrow reads, OpenAgenticFramework#229).
+image=ghcr.io/openagenticframework/oaf-api@sha256:7cab4177613f245325d85dd5e18fcb8f18498bb3cbdad8adba4d39386b9ad004
+commit=2d50d2cfd8d89ababf137a776b75264cb9270202
