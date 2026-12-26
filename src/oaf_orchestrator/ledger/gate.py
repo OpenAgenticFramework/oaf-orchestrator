@@ -195,9 +195,9 @@ def _workflow_file_output(kind: str) -> ResolvedTool:
     )
 
 
-#: Every workflow run's pins that no node decides, by exact pin. Only these two: a ``tool.call`` or
-#: ``output.message`` node's pin is decided by its node (``RunTools.by_node``), and
-#: ``output.webhook`` has none.
+#: Every workflow run's pins that no node decides, by exact pin. Only these two: a ``tool.call``,
+#: ``output.webhook`` or ``output.message`` node's pin is decided by its node
+#: (``RunTools.by_node``).
 WORKFLOW_FILE_OUTPUTS: dict[str, ResolvedTool] = {
     workflow_file_pin(kind).model_dump_json(): _workflow_file_output(kind)
     for kind in WORKFLOW_FILE_OUTPUT_KINDS

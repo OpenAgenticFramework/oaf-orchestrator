@@ -56,7 +56,7 @@ SETTING_FORMS: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str]]] 
     "data.sort": (frozenset({"key"}), frozenset(), frozenset()),
     "data.aggregate": (frozenset({"value", "group_by"}), frozenset(), frozenset()),
     "tool.call": (frozenset(), frozenset(), frozenset({"args"})),
-    "output.webhook": (frozenset(), frozenset({"url"}), frozenset({"body"})),
+    "output.webhook": (frozenset(), frozenset({"path"}), frozenset({"body"})),
     # ``body`` is a ``Mapping`` or one CEL expression (kernel slot ``mapping_or_cel``): a text is
     # the CEL form, a dict the mapping form; ``status`` and ``headers`` are literal.
     "output.respond_webhook": (frozenset({"body"}), frozenset(), frozenset({"body"})),

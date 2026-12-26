@@ -38,9 +38,9 @@ _READ = ConfigDict(frozen=True, extra="ignore")
 # P4S-15: tool, data and the box output kinds run in the box; every other kind is a platform step.
 BOX_GROUPS = frozenset({"tool", "data"})
 _PLATFORM_OUTPUTS = frozenset({"output.respond_webhook"})
-# The kinds whose step is given its node's tool pin. ``output.webhook`` stays without one in this
-# slice (M09 amended 2026-11-29, OpenAgenticFramework#671), as M08 pins none for it.
-TOOL_KINDS = frozenset({"tool.call", "output.message"})
+# The kinds whose step is given its node's tool pin. For ``output.webhook`` M08 pins the platform's
+# ``http.request`` (oaf-api#17); a version frozen before that has no pin, and its step none.
+TOOL_KINDS = frozenset({"tool.call", "output.webhook", "output.message"})
 
 
 def is_box_kind(slug: str) -> bool:
