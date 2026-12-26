@@ -11,6 +11,7 @@ out once -- its check removed -- and its test seen to fail; the pull request lis
 from typing import Any
 
 import pytest
+from oaf_kernel.contracts.m06_agents import PinnedAgentTool
 from oaf_kernel.contracts.m09_orchestrator import PendingActionCreate, RunEventIn
 from oaf_kernel.errors import ApiError
 
@@ -178,6 +179,33 @@ async def test_a_tool_m05_cannot_describe_always_waits(gate: Gate) -> None:
     other, box = await gate.start(agent(use(NOTE, approval_off=True)), key="gate-2")
     assert (await gate.begin(box, pin(NOTE))).action == "proceed"
     await gate.settle(box)
+
+
+async def test_a_migrated_agents_approved_call_proceeds(gate: Gate) -> None:
+    """oaf-orchestrator#45: M05 names the copy of the platform package that first registered the
+    tool, the migrated pin the newer one, and the approved call was refused."""
+    first_copy = NOTE.model_copy(
+        update={
+            "source": "extension",
+            "package": "oaf/builtin",
+            "package_version": "0.1.0",
+            "identity_digest": "sha256:" + "a" * 64,
+        }
+    )
+    gate.describe(first_copy)
+    newer = pin(NOTE).model_copy(
+        update={
+            "package": "oaf/builtin",
+            "package_version": "0.2.0",
+            "identity_digest": "sha256:" + "b" * 64,
+        }
+    )
+    _, active = await gate.start(agent(PinnedAgentTool(pin=newer)))
+    asked = await gate.begin(active, newer)
+    assert asked.action == "await_approval" and asked.pending_action_id is not None
+    resumed = await gate.answered(active, asked.pending_action_id, APPROVE)
+    assert (await gate.begin(resumed, newer)).action == "proceed"
+    await gate.settle(resumed)
 
 
 async def test_tool_approval_rejects_changed_arguments(gate: Gate) -> None:

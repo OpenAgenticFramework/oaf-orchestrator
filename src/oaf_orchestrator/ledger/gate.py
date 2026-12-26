@@ -46,7 +46,7 @@ the run waited is ``rejected``, never a stale yes. Nothing runs on a guess.
 """
 
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 
@@ -54,6 +54,7 @@ from oaf_kernel.approval import approval_required
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import Target, TargetRef
 from oaf_kernel.contracts.m05_tools import (
+    PLATFORM_PUBLISHER,
     UNTRUSTED_RESULT_TOOLS,
     DescribedTool,
     ToolDescriptor,
@@ -63,7 +64,7 @@ from oaf_kernel.contracts.m05_tools import (
 )
 from oaf_kernel.contracts.m06_agents import FrozenAgent, PinnedAgentTool, pinned_models
 from oaf_kernel.contracts.m09_orchestrator import DefinitionRef, ToolPin
-from oaf_kernel.contracts.m15_assistant import ASSISTANT_DRAFT_TOOLS, ASSISTANT_PACKAGE
+from oaf_kernel.contracts.m15_assistant import ASSISTANT_DRAFT_TOOLS
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from sqlalchemy import text
@@ -90,7 +91,6 @@ __all__ = [
     "ToolResolver",
     "from_descriptor",
     "from_pseudo",
-    "same_assistant_tool",
     "same_tool",
     "still_allowed",
     "unknown",
@@ -569,9 +569,7 @@ class ToolResolver:
                     safe_after_untrusted=safe_after_untrusted,
                 )
                 jobs.append((_pin_key(pin), use, None, None))
-            described = await self._resolve_all(
-                ctx, [use for _, use, _, _ in jobs], same=same_assistant_tool
-            )
+            described = await self._resolve_all(ctx, [use for _, use, _, _ in jobs])
             for (key, _, by, why), resolved in zip(jobs, described, strict=True):
                 if by is not None and resolved.known:
                     resolved = replace(resolved, waived_by=by, waived_as=why)
@@ -740,21 +738,15 @@ class ToolResolver:
         return True, await read_definition(self._agents, ctx, definition), "agent"
 
     async def _resolve_all(
-        self,
-        ctx: TenantContext,
-        uses: Sequence[PinnedAgentTool],
-        *,
-        same: Callable[[ToolDescriptor, ToolPin], bool] | None = None,
+        self, ctx: TenantContext, uses: Sequence[PinnedAgentTool]
     ) -> list[ResolvedTool]:
         """Every use resolved, in the given order, with **one** M05 call for all the pins it
         describes (``describe_tools``). Each pin is answered as ``describe_tool`` would answer it,
         so the answers are the ones asking pin by pin gave: a pin M05 refuses is ``unknown``, and
-        so is one whose descriptor is another version of the tool. A refused call, or an answer
-        that does not match the refs one for one, makes **every** pin it was asked for
+        so is one whose descriptor is not the pinned tool's (``same_tool``). A refused call, or an
+        answer that does not match the refs one for one, makes **every** pin it was asked for
         ``unknown``: nothing it said may loosen the gate (module docstring). A failure that is not
-        an ``ApiError`` is raised as itself, as it was when each pin was asked alone. ``same``
-        says whether an answer is the pin's tool: ``same_tool`` unless given."""
-        same = same or same_tool
+        an ``ApiError`` is raised as itself, as it was when each pin was asked alone."""
         resolved: list[ResolvedTool | None] = []
         asked: list[int] = []
         for i, use in enumerate(uses):
@@ -789,11 +781,9 @@ class ToolResolver:
             else:
                 for position, (i, answer) in enumerate(zip(asked, answers, strict=True)):
                     descriptor = answer.descriptor
-                    if descriptor is not None and not same(descriptor, uses[i].pin):
-                        # Bound to its request by position: an entry naming any other tool,
-                        # schema version, package, version or digest than the ref asked there
-                        # (reordered, substituted) decides nothing for that pin. An assistant's
-                        # pin is not held to the version and digest (``same_assistant_tool``).
+                    if descriptor is not None and not same_tool(descriptor, uses[i].pin):
+                        # Bound to its request by position: an entry that is not the tool
+                        # pinned there (reordered, substituted) decides nothing for that pin.
                         logger.warning(
                             "describe_tools answer %d is not the pin asked at that position",
                             position,
@@ -812,29 +802,26 @@ def _described(descriptor: ToolDescriptor | None, use: PinnedAgentTool) -> Resol
 
 
 def same_tool(descriptor: ToolDescriptor, pin: ToolPin) -> bool:
-    """Whether M05's answer is the pinned tool itself: id, version, package and digest."""
-    return (
-        descriptor.tool_id,
-        descriptor.schema_version,
-        descriptor.package,
-        descriptor.package_version,
-        descriptor.identity_digest,
-    ) == (pin.tool_id, pin.schema_version, pin.package, pin.package_version, pin.identity_digest)
+    """Whether M05's answer is the pinned tool itself: id, schema version and package, and for a
+    package the platform does not publish its version and digest too.
 
-
-def same_assistant_tool(descriptor: ToolDescriptor, pin: ToolPin) -> bool:
-    """``same_tool`` for a pin of the assistant's own package: id, schema version and package.
-
-    M15 pins every tool at the newest stored copy of ``oaf/assistant``, while M05 names the copy
-    that first registered the schema version. After an upgrade the two differ for every tool the
-    newer copy did not change (oaf-orchestrator#43). M05 refuses a schema version registered again
-    with other contents, so the descriptor is the pinned tool's whichever copy it names."""
-    if pin.package != ASSISTANT_PACKAGE:
-        return same_tool(descriptor, pin)
-    return (descriptor.tool_id, descriptor.schema_version, descriptor.package) == (
+    A platform package's pin may name a newer copy than M05 does. M15 pins the newest stored copy
+    of ``oaf/assistant`` (oaf-orchestrator#43), and a migration moves an agent's or a workflow's
+    ``oaf`` pins to the target release's copy (oaf-orchestrator#45), while M05 names the copy that
+    first registered the schema version. M05 refuses a schema version registered again with other
+    contents, so the descriptor is the pinned tool's whichever copy it names. Nothing moves
+    another publisher's pin, so there another copy is not what was pinned."""
+    if (descriptor.tool_id, descriptor.schema_version, descriptor.package) != (
         pin.tool_id,
         pin.schema_version,
         pin.package,
+    ):
+        return False
+    if pin.package is not None and pin.package.split("/", 1)[0] == PLATFORM_PUBLISHER:
+        return True
+    return (descriptor.package_version, descriptor.identity_digest) == (
+        pin.package_version,
+        pin.identity_digest,
     )
 
 
