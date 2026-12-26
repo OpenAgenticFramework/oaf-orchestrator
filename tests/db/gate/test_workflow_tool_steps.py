@@ -51,6 +51,7 @@ from tests.db.gate.m05_tables import (
     MAIL,
     SECRET,
     M05Tables,
+    packaged,
     pin_of,
     spec,
 )
@@ -650,6 +651,69 @@ async def test_an_answer_about_another_tool_version_is_not_the_pin(flow: Flow) -
     (said,) = flow.failures(active)
     assert said["message"].startswith("The tool returned an error (tool.version_not_found). ")
     await flow.gate.kit.worker.drive(active)
+
+
+#: ``email.send`` of a platform package on an upgraded install: M05's row belongs to the copy that
+#: first registered it, and the migrated pin names the newer copy.
+FIRST_COPY = packaged("email.send").model_copy(
+    update={"package": "oaf/builtin", "package_version": "0.1.0", "identity_digest": DIGEST}
+)
+NEWER_COPY = FIRST_COPY.model_copy(
+    update={"package_version": "0.2.0", "identity_digest": "sha256:" + "e" * 64}
+)
+ANOTHER_TOOL = [
+    {"package": "acme/crm"},
+    {"package": "oaf/assistant"},
+    {"tool_id": "email.read"},
+    {"schema_version": 2},
+]
+
+
+def migrated_chain() -> FrozenWorkflow:
+    return chain(call("send", NEWER_COPY), pins={"send": NEWER_COPY}, bound=[])
+
+
+async def test_a_migrated_workflows_step_and_its_approved_call_use_the_pinned_copy(
+    flow: Flow,
+) -> None:
+    """oaf-orchestrator#45: the step was refused with ``tool.version_not_found``."""
+    flow.m05.tools["email.send"] = FIRST_COPY
+    active = await flow.start(migrated_chain())
+    step = await flow.given(active)
+    assert step.tool == pin_of(NEWER_COPY)
+    asked = await flow.begin(active, step, pin_of(NEWER_COPY))
+    assert asked.action == "await_approval" and asked.pending_action_id is not None
+    resumed = await flow.gate.answered(active, asked.pending_action_id, APPROVE)
+    again = await flow.given(resumed)
+    assert (await flow.begin(resumed, again, pin_of(NEWER_COPY))).action == "proceed"
+    await flow.gate.settle(resumed)
+
+
+@pytest.mark.parametrize("other", ANOTHER_TOOL)
+async def test_a_migrated_workflows_step_is_refused_for_another_tool(
+    flow: Flow, other: dict[str, Any]
+) -> None:
+    flow.m05.answering["describe_tool"] = FIRST_COPY.model_copy(update=other)
+    active = await flow.start(migrated_chain())
+    assert await flow.work(active) is None
+    (said,) = flow.failures(active)
+    assert said["message"].startswith("The tool returned an error (tool.version_not_found). ")
+    await flow.gate.kit.worker.drive(active)
+
+
+@pytest.mark.parametrize("other", ANOTHER_TOOL)
+async def test_an_approved_call_is_rejected_when_m05_now_describes_another_tool(
+    flow: Flow, other: dict[str, Any]
+) -> None:
+    flow.m05.tools["email.send"] = FIRST_COPY
+    active = await flow.start(migrated_chain())
+    asked = await flow.begin(active, await flow.given(active), pin_of(NEWER_COPY))
+    assert asked.pending_action_id is not None
+    resumed = await flow.gate.answered(active, asked.pending_action_id, APPROVE)
+    again = await flow.given(resumed)
+    flow.m05.answering["describe_tool"] = FIRST_COPY.model_copy(update=other)
+    assert (await flow.begin(resumed, again, pin_of(NEWER_COPY))).action == "rejected"
+    await flow.gate.settle(resumed)
 
 
 @pytest.mark.parametrize("named", [CONN_B, CONN_FOREIGN, 7, ""])

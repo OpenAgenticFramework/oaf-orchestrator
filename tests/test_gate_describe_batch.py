@@ -38,21 +38,25 @@ pytestmark = pytest.mark.anyio
 DIGEST = "sha256:" + "a" * 64
 OTHER_DIGEST = "sha256:" + "b" * 64
 PINS = 40
+BUILTIN = "oaf/builtin"
+ACME = "acme/tools"
 IDS = [f"tool.n{i:02d}" for i in range(PINS)]
 
 
-def _pin(tool_id: str) -> ToolPin:
+def _pin(tool_id: str, package: str = ASSISTANT_PACKAGE) -> ToolPin:
     return ToolPin(
         tool_id=tool_id,
         schema_version=1,
-        package=ASSISTANT_PACKAGE,
+        package=package,
         package_version="0.1.0",
         identity_digest=DIGEST,
     )
 
 
-def _use(tool_id: str) -> PinnedAgentTool:
-    return PinnedAgentTool(pin=_pin(tool_id), approval_off=False, safe_after_untrusted=False)
+def _use(tool_id: str, package: str = ASSISTANT_PACKAGE) -> PinnedAgentTool:
+    return PinnedAgentTool(
+        pin=_pin(tool_id, package), approval_off=False, safe_after_untrusted=False
+    )
 
 
 class _Tools:
@@ -147,8 +151,8 @@ def _assistant(tools: _Tools) -> tuple[_Resolver, _M15]:
     return _Resolver("assistant", tools=tools, assistant=m15), m15
 
 
-def _agent(tools: _Tools, ids: list[str]) -> _Resolver:
-    frozen = SimpleNamespace(tools=[_use(i) for i in ids], bound_connection_ids=())
+def _agent(tools: _Tools, ids: list[str], package: str = ASSISTANT_PACKAGE) -> _Resolver:
+    frozen = SimpleNamespace(tools=[_use(i, package) for i in ids], bound_connection_ids=())
     return _Resolver("agent", frozen=frozen, tools=tools)
 
 
@@ -168,14 +172,15 @@ async def test_batch_answers_equal_the_per_pin_answers_refusals_and_versions_inc
     refused = frozenset({"tool.n03", "tool.n17"})
     elsewhere = frozenset({"tool.n09"})
     tools = _Tools(refused=refused, elsewhere=elsewhere)
+    tools.package = ACME
     tools.effects = {"tool.n05": "write_act"}
-    found = await _agent(tools, IDS).run_tools(None, "run_x")  # type: ignore[arg-type]
+    found = await _agent(tools, IDS, ACME).run_tools(None, "run_x")  # type: ignore[arg-type]
     assert found is not None
     assert len(tools.batches) == 1
     for i in IDS:
-        assert found.find(_pin(i)) == await _one_by_one(tools, _use(i)), i
-    assert {i for i in IDS if not found.find(_pin(i)).known} == refused | elsewhere  # type: ignore[union-attr]
-    assert found.find(_pin("tool.n05")).effect == "write_act"  # type: ignore[union-attr]
+        assert found.find(_pin(i, ACME)) == await _one_by_one(tools, _use(i, ACME)), i
+    assert {i for i in IDS if not found.find(_pin(i, ACME)).known} == refused | elsewhere  # type: ignore[union-attr]
+    assert found.find(_pin("tool.n05", ACME)).effect == "write_act"  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(
@@ -297,24 +302,65 @@ async def test_an_assistants_pins_are_known_when_an_older_copy_registered_the_to
     assert caplog.records == []
 
 
-async def test_an_agents_pins_still_name_the_exact_copy() -> None:
+async def _kept(tool: ResolvedTool | None) -> bool:
+    """Whether an approved call of ``tool`` still goes through the recheck."""
+    assert tool is not None
+    return await still_allowed(
+        None,  # type: ignore[arg-type]
+        tool,
+        (),
+        identity=_Identity(),  # type: ignore[arg-type]
+        tools=None,
+    )
+
+
+async def test_a_migrated_agents_pins_are_known_when_an_older_copy_registered_the_tools() -> None:
+    """oaf-orchestrator#45: a migration pins the newer copy of a platform package."""
     tools = _older_copy()
-    found = await _agent(tools, IDS).run_tools(None, "run_x")  # type: ignore[arg-type]
+    tools.package = BUILTIN
+    found = await _agent(tools, IDS, BUILTIN).run_tools(None, "run_x")  # type: ignore[arg-type]
     assert found is not None
-    assert not any(found.find(_pin(i)).known for i in IDS)  # type: ignore[union-attr]
+    for i in IDS:
+        tool = found.find(_pin(i, BUILTIN))
+        assert tool is not None and tool.known, i
+        assert tool.effect == "write_act"
+        assert await _kept(tool)
 
 
-@pytest.mark.parametrize("other", ["package", "schema_version", "tool"])
-async def test_an_assistants_pin_is_unknown_for_an_answer_about_something_else(other: str) -> None:
+@pytest.mark.parametrize("package", [ACME, "oafish/builtin", "acme/oaf"])
+async def test_a_pin_of_another_publishers_package_names_the_exact_copy(package: str) -> None:
+    """No migration moves such a pin, so another copy is not the pinned tool."""
     tools = _older_copy()
+    tools.package = package
+    resolver = _agent(tools, IDS, package)
+    found = await resolver.run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    assert not any(found.find(_pin(i, package)).known for i in IDS)  # type: ignore[union-attr]
+    tools.copy = ("0.1.0", DIGEST)
+    found = await resolver.run_tools(None, "run_x")  # type: ignore[arg-type]
+    assert found is not None
+    assert all(found.find(_pin(i, package)).known for i in IDS)  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("kind", ["assistant", "agent"])
+@pytest.mark.parametrize("other", ["package", "same_publisher", "schema_version", "tool"])
+async def test_a_platform_pin_is_unknown_for_an_answer_about_something_else(
+    other: str, kind: str
+) -> None:
+    package = ASSISTANT_PACKAGE if kind == "assistant" else BUILTIN
+    tools = _older_copy()
+    tools.package = package
     if other == "package":
-        tools.package = "acme/tools"
+        tools.package = ACME
+    elif other == "same_publisher":
+        tools.package = BUILTIN if kind == "assistant" else ASSISTANT_PACKAGE
     elif other == "schema_version":
         tools.answered_version = 2
     else:
         tools.substitute = {7: IDS[0]}
-    resolver, _ = _assistant(tools)
+    resolver = _assistant(tools)[0] if kind == "assistant" else _agent(tools, IDS, package)
     found = await resolver.run_tools(None, "run_x")  # type: ignore[arg-type]
     assert found is not None
-    wrong = {i for i in IDS if not found.find(_pin(i)).known}  # type: ignore[union-attr]
+    wrong = {i for i in IDS if not found.find(_pin(i, package)).known}  # type: ignore[union-attr]
     assert wrong == ({IDS[7]} if other == "tool" else set(IDS))
+    assert not await _kept(found.find(_pin(IDS[7], package)))
