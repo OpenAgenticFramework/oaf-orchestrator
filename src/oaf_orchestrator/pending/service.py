@@ -16,6 +16,9 @@ that names a run holds the run in ``waiting`` until it is answered or its deadli
   ``workflow_approval`` or a ``form`` for itself, read its own run's actions, and consume its own
   approved ``assistant_change``; it lists none and answers none (R12), so the assistant can never
   approve its own. ``tool_approval`` and ``unknown_outcome`` are the ledger's alone.
+* **A ``tool_approval`` shows the call it gates** (OpenAgenticFramework#27) to a person who reads
+  or answers it, from the ledger entry (``pending/store.py`` ``approval_call_of``). Never in a
+  list, to a link or to a run.
 * **An ``assistant_change`` binds a frozen snapshot** (R26, ``pending/assistant_change.py``): the
   draft's content hash and the platform-rendered diff from the target's ``approval_view`` at
   creation, checked again by ``consume_approved_action``; its approval is signalled to the
@@ -123,6 +126,7 @@ from oaf_orchestrator.pending.store import (
     RESUMED,
     action_event,
     action_view,
+    approval_call_of,
 )
 from oaf_orchestrator.ports import (
     Agents,
@@ -658,6 +662,7 @@ class PendingActionService:
                 await self._identity.authorize(ctx, LINK_ACTION.name, _action_target(action_id))
         async with joined_or_new(self._engine, ctx) as conn:
             row = (await conn.execute(_SELECT, {"id": action_uuid})).one_or_none()
+            call = None if row is None else await approval_call_of(conn, ctx, row)
         if row is None:
             raise error("pending_action.not_found")
         if ctx.credential == "approval_link" and row.status != "open":
@@ -667,7 +672,7 @@ class PendingActionService:
             row.run_id is None or from_uuid(row.run_id, "run") != ctx.actor.id
         ):
             raise ApiError("auth.forbidden", status=403)
-        return action_view(row)
+        return action_view(row, call)
 
     async def list_pending_actions(
         self, ctx: TenantContext, filters: PendingActionFilter, page: PageParams
@@ -843,7 +848,7 @@ class PendingActionService:
                         await conn.execute(
                             _REQUEST_RESUME, {"id": str(row.run_id), "reason": RESUME_REQUESTED}
                         )
-            return action_view(answered)
+            return action_view(answered, await approval_call_of(conn, ctx, answered))
 
     async def _host_scope(
         self, ctx: TenantContext, row: Any, run: Any, answer: PendingActionAnswer

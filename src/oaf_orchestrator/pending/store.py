@@ -8,15 +8,26 @@ cancel a run's open action without importing the service that imports them. Ever
 inside the caller's transaction, scoped to the caller's credential, so the tenant is the wall's.
 """
 
+import logging
 from typing import Any
 
-from oaf_kernel.context import Actor
-from oaf_kernel.contracts.m09_orchestrator import ConfirmedCall, PendingAction, RunEventIn
+from oaf_kernel.context import Actor, TenantContext
+from oaf_kernel.contracts.m09_orchestrator import (
+    ApprovalCall,
+    ConfirmedCall,
+    PendingAction,
+    ProposedCall,
+    RunEventIn,
+    ToolPin,
+    approval_call,
+)
 from oaf_kernel.ids import from_uuid
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from oaf_orchestrator.events import insert_events
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "CANCEL_REQUESTED",
@@ -26,6 +37,7 @@ __all__ = [
     "TIMEOUT_REQUESTED",
     "action_event",
     "action_view",
+    "approval_call_of",
     "cancel_open_actions",
 ]
 
@@ -70,9 +82,54 @@ _CANCEL_OPEN = text(
     """
 )
 
+# The call a ``tool_approval`` gates (OpenAgenticFramework#27), read on its own and not in
+# ``COLUMNS``: it is the run's *data*, so a statement that lists actions never holds it. Only the
+# entry this very action still gates, and only until the approval is used: after that the call may
+# be on its way, and the run's events say what was made of it. NULL in a summary-only run, whose
+# ledger stores no call (``ledger/service.py``).
+_GATED_CALL = text(
+    """
+    SELECT l.tool, l.args_digest, l.proposed_call
+      FROM m09_orchestrator.pending_actions AS p
+      JOIN m09_orchestrator.operation_ledger AS l
+        ON l.tenant_id = p.tenant_id AND l.key = p.ledger_key AND l.gate_action_id = p.id
+     WHERE p.id = :id AND p.kind = 'tool_approval' AND p.used_at IS NULL
+       AND l.state = 'intended' AND l.proposed_call IS NOT NULL
+    """
+)
+#: Who is shown it: the kinds that may read the run's events, where the same arguments are. Never
+#: an ``approval_link``, which reads no event, and never a ``run``, whose engine has
+#: ``getOperation`` for it.
+_READS_RUN_DATA = frozenset({"session", "api_key", "delegation"})
 
-def action_view(row: Any) -> PendingAction:
-    """One row as the contract's ``PendingAction``: every column, under its own name."""
+
+async def approval_call_of(
+    conn: AsyncConnection, ctx: TenantContext, row: Any
+) -> ApprovalCall | None:
+    """The call ``row``'s approval is for, as ``ctx`` may read it, or ``None``.
+
+    A stored call that does not hash to the digest the approval is bound to is not shown: the
+    person would approve something other than what they read."""
+    if ctx.credential not in _READS_RUN_DATA or row.kind != "tool_approval":
+        return None
+    gated = (await conn.execute(_GATED_CALL, {"id": str(row.id)})).one_or_none()
+    if gated is None:
+        return None
+    shown = approval_call(
+        ToolPin.model_validate(gated.tool),
+        ProposedCall.model_validate(gated.proposed_call),
+        gated.args_digest,
+    )
+    if shown is None:
+        logger.error(
+            "pending action %s: its stored call is not the call it gates", from_uuid(row.id, "pact")
+        )
+    return shown
+
+
+def action_view(row: Any, call: ApprovalCall | None = None) -> PendingAction:
+    """One row as the contract's ``PendingAction``: every column, under its own name. ``call`` is
+    ``approval_call_of``'s, passed only by the detail read and an answer."""
     answered_by = (
         None
         if row.answered_by_actor_kind is None
@@ -103,6 +160,7 @@ def action_view(row: Any) -> PendingAction:
         form_values=row.form_values,
         answered_at=row.answered_at,
         tool_id=row.tool_id,
+        proposed_call=call,
     )
 
 
