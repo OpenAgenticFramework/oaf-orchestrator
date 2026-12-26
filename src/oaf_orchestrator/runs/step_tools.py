@@ -8,7 +8,7 @@ Every read is M05's, made with the **run's own credential** and outside any tran
 hand-out (never cached across claims):
 
 * the pin is the frozen graph's entry for this node, never one the box or another node names;
-* ``describe_tool`` must answer exactly that pin, and the kernel's ``connection_fits`` decides
+* ``describe_tool`` must answer that pin's tool (``same_tool``), and ``connection_fits`` decides
   whether the connection's kind (``get_connection``) fits it -- the rule M08 applies at publish,
   for a version frozen before it did;
 * ``route_specs`` is asked for **this one connection**, and only its brokered routes become
