@@ -107,9 +107,12 @@ def test_the_definer_owner_bypasses_the_wall(su: psycopg.Connection) -> None:
 def test_the_definer_owner_reaches_this_schemas_tables_and_no_other(
     su: psycopg.Connection,
 ) -> None:
-    """Its grants are what bound it, now that it bypasses the wall."""
+    """Its grants are what bound it, now that it bypasses the wall.
+
+    Read by column, which lists a table grant too: since 0004h its reads are column grants
+    (``test_narrow_bypass_reads.py`` holds which)."""
     granted = su.execute(
-        "SELECT table_schema, table_name FROM information_schema.role_table_grants "
+        "SELECT DISTINCT table_schema, table_name FROM information_schema.column_privileges "
         " WHERE grantee = %s",
         (DEFINER,),
     ).fetchall()
@@ -118,6 +121,8 @@ def test_the_definer_owner_reaches_this_schemas_tables_and_no_other(
     # installed in (see tests/dbfixtures.py); it is not this migration's grant, and the claim
     # that the migration grants nothing outside its own schema is checked from its text below.
     reached.discard(("oaf", "credentials"))
+    # Two columns of the tenant's state, for the lifecycle: M2's own grant, bounded in its guard.
+    reached.discard(("oaf", "tenant_links"))
     # Not the slices 3 and 4 tables: no definer reaches the thread lock or the keys. 0003d adds
     # pending actions, for A15's deadlines, and 0003e the waits, for A15's child step -- never the
     # operation ledger, which only the run's own credential writes. 0003m adds the two cap tables,
