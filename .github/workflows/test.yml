@@ -146,6 +146,11 @@ jobs:
           fi
           built=$(docker image inspect "$image" \
             --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          # Both must be full commit ids: two equal malformed values would pass the comparison.
+          printf '%s' "$commit" | grep -qxE '[0-9a-f]{40}' \
+            || { echo "ci/oaf-api-image commit='$commit' is not a full commit sha" >&2; exit 1; }
+          printf '%s' "$built" | grep -qxE '[0-9a-f]{40}' \
+            || { echo "the pinned image's revision label '$built' is not a full commit sha" >&2; exit 1; }
           if [ "$built" != "$commit" ]; then
             echo "the pinned image was built from '$built', not oaf-api $commit" >&2
             exit 1
