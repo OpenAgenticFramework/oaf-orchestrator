@@ -78,14 +78,15 @@ ROUTE_B_HTTP = {
 }
 DOES_NOT_FIT = "The step's connection does not fit its tool."
 
-#: ``StepAssignment`` as a box built before ``routes`` reads it: same fields, unknown keys refused.
-_BEFORE_ROUTES = create_model(
-    "_BEFORE_ROUTES",
+#: ``StepAssignment`` as a box built before ``connection_id`` reads it: the other fields, unknown
+#: keys refused.
+_BEFORE_CONNECTION = create_model(
+    "_BEFORE_CONNECTION",
     __config__=StepAssignment.model_config,
     **{  # type: ignore[arg-type]
         name: (f.annotation, f)
         for name, f in StepAssignment.model_fields.items()
-        if name != "routes"
+        if name != "connection_id"
     },
 )
 
@@ -282,6 +283,7 @@ async def test_workflow_step_carries_its_nodes_pin_and_only_its_connections_rout
     box = rows.run_credential_for(active.run_id, flow.gate.caller.tenant_id)
     door = Door(app_engine, kit, rows, box)
     seen: dict[str, dict[str, Any]] = {}
+    older: dict[str, dict[str, Any]] = {}
     for number in range(4):
         got = await door.call(
             f"/v1/runs/{active.run_id}/step-work",
@@ -291,6 +293,14 @@ async def test_workflow_step_carries_its_nodes_pin_and_only_its_connections_rout
         assert got.status_code == 200, got.text
         step = got.json()
         seen[step["node_id"]] = step
+        again = await door.call(
+            f"/v1/runs/{active.run_id}/step-work",
+            {"fencing": active.claim.fencing},
+            key=f"door-{number}",
+            older=True,
+        )
+        assert again.status_code == 200, again.text
+        older[step["node_id"]] = again.json()
         await flow.report(active, StepAssignment.model_validate(step))
 
     built_in = {"package": None, "package_version": None, "identity_digest": None}
@@ -309,12 +319,23 @@ async def test_workflow_step_carries_its_nodes_pin_and_only_its_connections_rout
     }
     assert seen["set"]["tool"] is None
     for bare in ("right", "set"):
-        # Left out, never ``[]``: a box from before the field still reads the step.
+        # Left out, never ``[]``.
         assert "routes" not in seen[bare]
         assert CONN_A not in json.dumps(seen[bare]) and CONN_B not in json.dumps(seen[bare])
-        assert _BEFORE_ROUTES.model_validate(seen[bare])
-    with pytest.raises(ValueError):  # the control: that older reader refuses a step with routes
-        _BEFORE_ROUTES.model_validate(seen["left"])
+    # Each step names its own node's connection, none included.
+    assert {name: step["connection_id"] for name, step in seen.items()} == {
+        "left": CONN_A,
+        "right": None,
+        "post": CONN_B,
+        "set": None,
+    }
+    for name, step in seen.items():
+        # A box from before the field is given the same step without it, and reads it; the control:
+        # it refuses the step as a box of today is given it.
+        assert older[name] == {k: v for k, v in step.items() if k != "connection_id"}
+        assert _BEFORE_CONNECTION.model_validate(older[name])
+        with pytest.raises(ValueError):
+            _BEFORE_CONNECTION.model_validate(step)
     await flow.gate.settle(active)
 
 
@@ -470,7 +491,7 @@ async def test_workflow_without_tools_or_connections_starts_as_before(flow: Flow
     for node_id in ("build", "file"):
         step = await flow.given(active)
         assert (step.node_id, step.tool) == (node_id, None)
-        assert _BEFORE_ROUTES.model_validate_json(step.model_dump_json())
+        assert _BEFORE_CONNECTION.model_validate_json(step.model_dump_json())
         if node_id == "file":
             # The file output's own gate, unchanged.
             begun = await flow.begin(active, step, workflow_file_pin("output.artifact"))

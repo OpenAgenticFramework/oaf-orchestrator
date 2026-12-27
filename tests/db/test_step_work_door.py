@@ -129,8 +129,11 @@ class Door:
         self.app = create_app(Settings(), engine=engine, service=kit.service)
         self.headers = {"Authorization": f"Service {rows.service('api')}", **box.behalf()}
 
-    async def call(self, path: str, body: dict[str, Any], key: str | None = None):  # type: ignore[no-untyped-def]
-        headers = dict(self.headers)
+    async def call(  # type: ignore[no-untyped-def]
+        self, path: str, body: dict[str, Any], key: str | None = None, *, older: bool = False
+    ):
+        """``older``: as a box from before ``connection_id`` asks, without the header."""
+        headers = dict(self.headers) if older else {**self.headers, "Step-Connection": "named"}
         if key is not None:
             headers["Idempotency-Key"] = key
         transport = ASGITransport(app=self.app)

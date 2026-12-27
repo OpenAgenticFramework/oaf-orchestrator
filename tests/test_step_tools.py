@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from oaf_kernel.contracts.m09_orchestrator import StepError, StepResult, StepRoute
 from oaf_kernel.errors import ApiError
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from oaf_orchestrator.app import _engine, _ledger, _service
 from oaf_orchestrator.interpreter.graph import Graph
@@ -19,7 +19,7 @@ from oaf_orchestrator.interpreter.interpreter import Interpreter
 from oaf_orchestrator.interpreter.step_tools import StepTool, StepToolNeeded
 from oaf_orchestrator.runs.step_tools import resolve_step_tool
 from oaf_orchestrator.settings import Settings
-from tests.db.gate.m05_tables import CONN_A, HTTP_GET, SECRET, M05Tables, pin_of, spec
+from tests.db.gate.m05_tables import CONN_A, CONN_B, HTTP_GET, SECRET, M05Tables, pin_of, spec
 from tests.interpreter.support import LIBRARY, THRESHOLD, edge, node, run_scope
 from tests.support import run_context_for
 
@@ -104,6 +104,64 @@ def test_a_repeat_is_the_step_held_now_not_an_earlier_one_of_the_same_claim() ->
     retried = interp.next_box_step(1, "k4")
     assert retried is not None and (retried.step_id, retried.attempt) == (second.step_id, 2)
     assert interp.next_box_step(1, "k5") == retried
+
+
+def held(connection: str | None, *, pinned: bool = True) -> Interpreter:
+    """A run stopped before its one tool step, on ``connection``."""
+    g = graph(connection)
+    if not pinned:
+        g = g.model_copy(update={"tool_pins": {}})
+    return Interpreter.start(
+        g, run_scope(), LIBRARY, [{"n": 1}], item_reference_threshold_bytes=THRESHOLD
+    )
+
+
+def route_of(connection: str, name: str = "http") -> StepRoute:
+    return StepRoute(
+        route=f"{connection}.{name}",
+        base_url=f"http://b/c/{connection}.{name}",
+        connection_id=connection,
+    )
+
+
+def test_a_step_names_the_connection_of_its_node_and_not_of_its_routes() -> None:
+    """The routes handed in are another connection's, and agree with each other: read from them,
+    the field would agree too and the step would go out."""
+    planted = StepTool(pin_of(HTTP_GET), (route_of(CONN_B), route_of(CONN_B, "files")))
+    with pytest.raises(ValidationError, match="the connection its node names"):
+        held(CONN_A).next_box_step(1, "k1", {"fetch": planted})
+    with pytest.raises(ValidationError, match="the connection its node names"):
+        held(None).next_box_step(1, "k1", {"fetch": planted})
+    step = held(CONN_A).next_box_step(
+        1, "k1", {"fetch": StepTool(pin_of(HTTP_GET), (route_of(CONN_A),))}
+    )
+    assert step is not None and step.connection_id == CONN_A
+
+
+def test_a_step_with_no_route_still_says_which_connection_or_none() -> None:
+    bare = held(None).next_box_step(1, "k1", {"fetch": StepTool(pin_of(HTTP_GET))})
+    assert bare is not None and (bare.connection_id, bare.routes) == (None, [])
+    # A version from before its kind had a pin: the step goes out to fail in the box, as before.
+    unpinned = held(CONN_A, pinned=False).next_box_step(1, "k1")
+    assert unpinned is not None
+    assert (unpinned.tool, unpinned.connection_id, unpinned.routes) == (None, CONN_A, [])
+
+
+@pytest.mark.parametrize("connection", [CONN_A, None])
+def test_an_assignment_kept_before_the_field_is_answered_with_the_nodes_connection(
+    connection: str | None,
+) -> None:
+    """An upgrade under an open run: the frontier holds the step as the version before wrote it,
+    and the box asks again, by the same key and by a new one."""
+    interp = held(connection)
+    routes = () if connection is None else (route_of(connection),)
+    step = interp.next_box_step(1, "k1", {"fetch": StepTool(pin_of(HTTP_GET), routes)})
+    assert step is not None
+    kept = interp.frontier.issued["k1"].assignment
+    assert kept.pop("connection_id") == connection
+    assert interp.next_box_step(1, "k1") == step
+    assert interp.next_box_step(1, "k2") == step
+    assert interp.frontier.issued["k2"].assignment["connection_id"] == connection
 
 
 def tables() -> M05Tables:

@@ -206,7 +206,7 @@ class Interpreter:
         if key is not None:
             seen = issued.get(key)
             if seen is not None and seen.fencing == fencing:
-                return StepAssignment.model_validate(seen.assignment)
+                return self._stored(seen.assignment)
         step = self._next_box_step(fencing, tools or {})
         if key is not None and step is not None:
             for old in [k for k, v in issued.items() if v.fencing != fencing]:
@@ -252,8 +252,15 @@ class Interpreter:
                 held.activation.step_id,
                 held.activation.attempt,
             ):
-                return StepAssignment.model_validate(given)
+                return self._stored(given)
         return None
+
+    def _stored(self, given: Mapping[str, Any]) -> StepAssignment:
+        """An assignment the frontier kept, to answer again. One kept by a version from before
+        ``connection_id`` has no such key: the node of the run's own graph says it here, as it does
+        for a new one, and the routes kept beside it are checked against that."""
+        named = {"connection_id": self.graph.connection_of(given["node_id"])}
+        return StepAssignment.model_validate({**named, **given})
 
     def _step_tool(self, node_id: str, tools: Mapping[str, StepTool]) -> StepTool:
         if self.graph.tool_pin(node_id) is None:
@@ -699,8 +706,9 @@ class Interpreter:
 
     def _assignment(self, activation: NodeActivation, tool: StepTool) -> StepAssignment:
         """The box step as the executor receives it: settings resolved, never an expression.
-        ``tool`` is the node's own (``step_tools.py``); ``routes`` is left off the wire when it is
-        empty, so a box from before the field reads every step that names no connection."""
+        ``tool`` is the node's own (``step_tools.py``). ``connection_id`` is read from the node of
+        the published graph and never from ``tool.routes``, so the model's check that the two agree
+        is a check: routes of another connection are refused here and no step is handed out."""
         node = self.graph.node(activation.node_id)
         settings: list[dict[str, Any]] | dict[str, Any] | None
         if activation.items_ref is not None:
@@ -720,6 +728,7 @@ class Interpreter:
             items=activation.items if activation.items_ref is None else activation.items_ref,
             resolved_settings=settings if settings is not None else {},
             tool=tool.pin,
+            connection_id=self.graph.connection_of(node.id),
             routes=list(tool.routes),
             code=code,
             attempt=activation.attempt,
