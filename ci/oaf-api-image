@@ -69,5 +69,7 @@
 # backfill, OpenAgenticFramework#176).
 # Now the oaf-api main image at 2d50d2c (image run 52015015906): oaf-api#196, the guard knows
 # 0004h (narrow reads, OpenAgenticFramework#229).
-image=ghcr.io/openagenticframework/oaf-api@sha256:7cab4177613f245325d85dd5e18fcb8f18498bb3cbdad8adba4d39386b9ad004
-commit=2d50d2cfd8d89ababf137a776b75264cb9270202
+# Now the oaf-api main image at 1fa564d (image run 52036372213): oaf-api#200, the guard knows 0004i
+# (claim_is_current, oaf-orchestrator#30) and its owner may call oaf.current_tenant().
+image=ghcr.io/openagenticframework/oaf-api@sha256:de429f7bc4b8134718d2bfb681297dab425d140a6982baba10e3ee3c331dcaf3
+commit=1fa564dd198833056a434183813d794e9414d8af
