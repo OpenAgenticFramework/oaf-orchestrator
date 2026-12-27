@@ -490,8 +490,7 @@ async def test_workflow_without_tools_or_connections_starts_as_before(flow: Flow
     assert (box.routes, box.packages, box.minted, box.injected) == ([], [], [], [])
     for node_id in ("build", "file"):
         step = await flow.given(active)
-        assert (step.node_id, step.tool) == (node_id, None)
-        assert _BEFORE_CONNECTION.model_validate_json(step.model_dump_json())
+        assert (step.node_id, step.tool, step.connection_id) == (node_id, None, None)
         if node_id == "file":
             # The file output's own gate, unchanged.
             begun = await flow.begin(active, step, workflow_file_pin("output.artifact"))
