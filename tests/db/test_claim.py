@@ -24,7 +24,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from oaf_kernel.db import no_tenant_transaction
+from oaf_kernel.db import no_tenant_transaction, scoped_transaction
 from sqlalchemy import text
 
 from oaf_orchestrator.engine.claim import claim_expired_runs, claim_run, renew_run_lease
@@ -220,6 +220,30 @@ async def test_claim_is_current_answers_for_the_live_generation_only(
         (as_uuid(run_id),),
     )
     assert await kit.service.claim_is_current(run_id, claim.fencing) is False
+
+
+async def test_claim_is_current_answers_a_tenant_about_its_own_runs_only(
+    app_engine, worker_engine, rows: Rows, mint: str
+) -> None:
+    """Asked with a tenant credential in scope, another tenant's live claim is not current (0004i,
+    oaf-orchestrator#30). Asked with none, as the listener asks for the box sweeper, it is."""
+    owner, stranger = rows.credential("session"), rows.credential("session")
+    kit = wiring(app_engine, worker_engine)
+    run_id = await queue(kit, owner)
+    claim = await claim_run(worker_engine)
+    assert claim is not None
+
+    asked = text("SELECT oaf.claim_is_current(CAST(:run AS uuid), :fencing)")
+    named = {"run": str(as_uuid(run_id)), "fencing": claim.fencing}
+    for login in (app_engine, worker_engine):
+        async with scoped_transaction(login, owner.context()) as conn:
+            assert (await conn.execute(asked, named)).scalar_one() is True
+            stale = {**named, "fencing": claim.fencing + 1}
+            assert (await conn.execute(asked, stale)).scalar_one() is False
+        async with scoped_transaction(login, stranger.context()) as conn:
+            assert (await conn.execute(asked, named)).scalar_one() is False
+        async with no_tenant_transaction(login) as conn:
+            assert (await conn.execute(asked, named)).scalar_one() is True
 
 
 async def test_box_lost_fails_run_with_box_lost(
