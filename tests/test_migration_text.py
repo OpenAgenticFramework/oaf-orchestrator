@@ -212,10 +212,12 @@ def statement(body: str, start: str) -> str:
 
 CAPS_AT_CLAIM = "oaf_orchestrator.migrations.versions.0003m_run_caps_at_claim"
 LONG_LIVED = "oaf_orchestrator.migrations.versions.0003n_long_lived_runs"
+CLAIM_TENANT = "oaf_orchestrator.migrations.versions.0004i_claim_is_current_tenant"
 
 
 def test_the_definers_read_are_the_lease_bound_ones() -> None:
-    """The last revision to write A74 and A20 is 0003n, and A12's is 0003m; each replaces in place.
+    """The last revision to write A74 is 0003n, A20's is 0004i and A12's is 0003m; each replaces in
+    place.
 
     ``definitions()`` keeps the last definition per signature, which is what the database ends up
     with; every test below reads that one. ``CREATE OR REPLACE`` keeps owner and grants.
@@ -223,7 +225,7 @@ def test_the_definers_read_are_the_lease_bound_ones() -> None:
     for module_name, signature in (
         (CAPS_AT_CLAIM, "oaf.claim_run()"),
         (LONG_LIVED, "oaf.renew_run_lease(p_run uuid, p_fencing bigint)"),
-        (LONG_LIVED, "oaf.claim_is_current(p_run uuid, p_fencing bigint)"),
+        (CLAIM_TENANT, "oaf.claim_is_current(p_run uuid, p_fencing bigint)"),
     ):
         module = importlib.import_module(module_name)
         match = definitions()[signature]
