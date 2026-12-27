@@ -14,13 +14,19 @@ list over the threshold reported inline ``request.validation``.
 ``getStepWork`` is a ``POST`` with a **required** ``Idempotency-Key`` (P4S-18): a repeat at the same
 generation is answered with the same assignment, so the key is what makes the executor's retry safe,
 and there is no default to fall back on. Nothing ready for the box is ``204`` with no body.
+A box that reads ``StepAssignment.connection_id`` says so with ``Step-Connection: named``; one
+started by a version from before that field is answered without it, so its run goes on.
 """
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Header, Path, Request, Response
+from fastapi.responses import JSONResponse
 from oaf_kernel.contracts.m09_orchestrator import (
     IDEMPOTENCY_KEY_PATTERN,
+    STEP_CONNECTION_HEADER,
+    STEP_CONNECTION_NAMED,
     StepAssignment,
     StepResult,
 )
@@ -34,6 +40,8 @@ from oaf_orchestrator.notify import deferred
 from oaf_orchestrator.runs.service import RunService
 
 __all__ = ["ReportStepResultBody", "StepWorkBody", "step_work_router"]
+
+logger = logging.getLogger(__name__)
 
 _MODEL = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 #: A step id as the interpreter derives it (``stp_`` and 32 hex, ``frontier.step_id_for``).
@@ -57,6 +65,15 @@ class ReportStepResultBody(BaseModel):
     result: StepResult
 
 
+def _for_an_older_box(run_id: str, step: StepAssignment) -> Response:
+    """``step`` for a box that did not say it reads ``connection_id`` (M09 *Amendments (2026-12-26,
+    OpenAgenticFramework#31)*): one started before an upgrade, still at work on its run, whose model
+    refuses a key it does not know. Its routes were checked when ``step`` was built. A box that has
+    the field refuses this form, so leaving the header out never gets one an unchecked step."""
+    logger.info("run %s: a step for a box from before connection_id", run_id)
+    return JSONResponse(step.model_dump(mode="json", exclude={"connection_id"}))
+
+
 def step_work_router(*, engine: AsyncEngine, service: RunService) -> APIRouter:
     router = APIRouter(prefix="/v1/runs", tags=["runs"])
 
@@ -71,6 +88,7 @@ def step_work_router(*, engine: AsyncEngine, service: RunService) -> APIRouter:
         run_id: Annotated[str, Path()],
         body: Annotated[StepWorkBody, Body()],
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        connection: Annotated[str | None, Header(alias=STEP_CONNECTION_HEADER)] = None,
     ) -> StepAssignment | Response:
         run = parse_id(run_id, "run")
         if idempotency_key is None or IDEMPOTENCY_KEY_PATTERN.fullmatch(idempotency_key) is None:
@@ -82,6 +100,8 @@ def step_work_router(*, engine: AsyncEngine, service: RunService) -> APIRouter:
         await service.notify_committed(notices)
         if step is None:
             return Response(status_code=204)
+        if connection != STEP_CONNECTION_NAMED:
+            return _for_an_older_box(run, step)
         return step
 
     @router.post(
