@@ -161,6 +161,22 @@ def test_routes_carry_the_providers_kind_and_none_when_m04_names_none() -> None:
     assert kinds == {PROVIDER_ID: "openai", "prv_other": None}
 
 
+def test_an_engine_of_revision_zero_gets_routes_without_the_kind() -> None:
+    """oaf-orchestrator#52: a version frozen before routes carried a kind runs on an engine whose
+    kernel refuses the field, so M9 leaves it out for that engine and keeps the protocol."""
+    built = spec(descriptor=descriptor(spec_version=0), routes=[provider_route(kind="openai")])
+    (route,) = built.engine_spec["routes"]
+    assert "provider_kind" not in route
+    assert route["protocol"] == provider_route().protocol
+    assert set(route) == {"route", "base_url", "provider_id", "protocol"}
+
+
+def test_an_engine_of_the_current_revision_gets_the_kind() -> None:
+    built = spec(descriptor=descriptor(), routes=[provider_route(kind="openai")])
+    (route,) = built.engine_spec["routes"]
+    assert route["provider_kind"] == "openai"
+
+
 def test_the_box_route_and_the_m10_binding_name_the_same_route() -> None:
     built = spec()
     read = _as_the_box_reads_it(built)
