@@ -60,7 +60,7 @@ from oaf_kernel.contracts.m06_agents import (
     ModelSettings,
     PinnedAgentTool,
 )
-from oaf_kernel.contracts.m07_engines import EngineDescriptor, MemoryBinding
+from oaf_kernel.contracts.m07_engines import ENGINE_SPEC_VERSION, EngineDescriptor, MemoryBinding
 from oaf_kernel.contracts.m08_workflows import ApprovalView as WorkflowApprovalView
 from oaf_kernel.contracts.m08_workflows import (
     FrozenWorkflow,
@@ -337,6 +337,7 @@ def descriptor(
     can_resume: bool = False,
     needs_workspace: bool = False,
     needs_git_checkout: bool = False,
+    spec_version: int = ENGINE_SPEC_VERSION,
 ) -> EngineDescriptor:
     return EngineDescriptor(
         engine_id=engine_id,
@@ -345,6 +346,7 @@ def descriptor(
         can_resume=can_resume,
         needs_workspace=needs_workspace,
         needs_git_checkout=needs_git_checkout,
+        spec_version=spec_version,
     )
 
 

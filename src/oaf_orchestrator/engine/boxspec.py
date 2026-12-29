@@ -55,7 +55,12 @@ from oaf_kernel.contracts.m06_agents import (
     ModelSettings,
     PinnedAgentTool,
 )
-from oaf_kernel.contracts.m07_engines import BoxRoute, EngineDescriptor, MemoryBinding
+from oaf_kernel.contracts.m07_engines import (
+    BoxRoute,
+    EngineDescriptor,
+    MemoryBinding,
+    spec_for_engine,
+)
 from oaf_kernel.contracts.m09_orchestrator import PackagePin, WebAccessMode
 from oaf_kernel.contracts.m10_runner import (
     DEFAULT_WORKSPACE_MB,
@@ -288,19 +293,24 @@ def build_box_spec(
         # OpenAgenticFramework#55: the run's frozen mode, for the broker. None (a kind that never
         # browses, or a run started before 0004g in a workspace with no row) is listed_only.
         web_access=web_access,
-        engine_spec=engine_spec(
-            run_id=run_id,
-            frozen=frozen,
-            task_input=task_input,
-            routes=box_routes(addresses.broker_url, routes),
-            api_url=addresses.api_url,
-            untrusted_input_seen=untrusted_input_seen,
-            git=git,
-            thread_id=thread_id,
-            conversation=conversation,
-            connection_routes=connections.box_routes,
-            memory_binding=memory_binding,
-            needs_workspace=scratch,
+        # oaf-orchestrator#52: written as the run's engine reads it. A version frozen against an
+        # older generation runs that generation's image, whose kernel refuses a field added since.
+        engine_spec=spec_for_engine(
+            engine_spec(
+                run_id=run_id,
+                frozen=frozen,
+                task_input=task_input,
+                routes=box_routes(addresses.broker_url, routes),
+                api_url=addresses.api_url,
+                untrusted_input_seen=untrusted_input_seen,
+                git=git,
+                thread_id=thread_id,
+                conversation=conversation,
+                connection_routes=connections.box_routes,
+                memory_binding=memory_binding,
+                needs_workspace=scratch,
+            ),
+            descriptor.spec_version,
         ),
     )
 
