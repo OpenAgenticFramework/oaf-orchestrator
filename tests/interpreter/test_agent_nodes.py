@@ -56,6 +56,29 @@ def test_a_list_or_object_mapped_as_the_task_reaches_the_agent_as_json():
     assert [r.input["message"] for r in m9.requests] == ['{"name":"Zoë","ok":true}', '["a",1]']
 
 
+def test_a_number_mapped_as_the_task_reaches_the_agent_in_plain_notation():
+    """oaf-orchestrator#54: a JSON integer enters a mapping as a double, so ``str`` sent the Hacker
+    News story id 51125724 to the child as ``51125724.0`` -- wrong for anything that puts the id
+    back into a URL. Every non-string task now goes through the same renderer a ``{{ ... }}`` hole
+    uses: a whole double loses its ``.0``, a fraction keeps its digits and never shows an exponent,
+    and an integer too large to be a double stays exact."""
+    items = [{"text": 51125724}, {"text": 0.5}, {"text": 1e21}, {"text": 2**53 + 1}]
+    _, m9, _ = start(_agent_graph(), items)
+    assert [r.input["message"] for r in m9.requests] == [
+        "51125724",
+        "0.5",
+        "1000000000000000000000",
+        "9007199254740993",
+    ]
+
+
+def test_a_boolean_mapped_as_the_task_reaches_the_agent_as_cel_writes_it():
+    """The same renderer, so the child reads ``true``/``false`` -- the form every other hole in a
+    workflow produces -- and not Python's ``True``/``False``."""
+    _, m9, _ = start(_agent_graph(), [{"text": True}, {"text": False}])
+    assert [r.input["message"] for r in m9.requests] == ["true", "false"]
+
+
 ANSWER_REF = {"$file": "fil_1", "name": "answer.md", "content_type": "text/markdown", "size": 70000}
 
 
