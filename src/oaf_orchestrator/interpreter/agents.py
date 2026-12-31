@@ -117,6 +117,15 @@ def _structured(node: Node, item: dict[str, Any]) -> bool:
     return node.kind.slug == "agent.published" and isinstance(item.get("input"), dict)
 
 
+def _task_text(task: Any) -> str:
+    """A mapped ``task`` as the child's message. Every value that is not already a text goes
+    through the renderer a ``{{ ... }}`` hole uses (oaf-orchestrator#54), so a number reads the way
+    the rest of a workflow writes it: ``str`` sent a whole double as ``51125724.0`` and anything
+    from 1e16 up in exponent notation, which is wrong for an id that goes back into a URL.
+    ``_message_failures`` asks the same question of the same text."""
+    return task if isinstance(task, str) else render_value(task)
+
+
 def _agent_input(node: Node, item: dict[str, Any]) -> dict[str, Any]:
     """The child agent's run input: the mapped ``input`` object as sent for a structured item
     (M9 applies the defaults and the schema check at the start), else ``{message, fields?, files?}``
@@ -124,10 +133,7 @@ def _agent_input(node: Node, item: dict[str, Any]) -> dict[str, Any]:
     agent puts its attached files, so an agent step is given them the same way."""
     if _structured(node, item):
         return dict(item["input"])
-    task = item.get("task", "")
-    # A list or an object mapped as a value reads as JSON, as it does inside a ``{{ … }}`` hole.
-    text = render_value(task) if isinstance(task, dict | list) else str(task)
-    out: dict[str, Any] = {"message": text}
+    out: dict[str, Any] = {"message": _task_text(item.get("task", ""))}
     if item.get("fields") is not None:
         out["fields"] = item["fields"]
     if item.get("files"):
@@ -167,7 +173,7 @@ def _message_failures(
             )
             continue
         task = item.get("task")
-        if task is not None and str(task).strip():
+        if task is not None and _task_text(task).strip():
             continue
         # No value and no field name of the item: with no edge mapping its keys are data.
         reason = "gave an empty task" if "task" in item else "has no task field"
